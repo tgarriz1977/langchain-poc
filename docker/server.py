@@ -1,0 +1,444 @@
+"""
+LangChain + LangGraph PoC — Multi-mode RAG API.
+
+Modes:
+  simple       — Basic vector search via LangChain Qdrant
+  multi-query  — MultiQueryRetriever (generates query variations)
+  agent        — LangGraph agent with retrieval tool (decision-making)
+  chat         — Vector search with conversation memory
+"""
+
+import os
+import json
+import tempfile
+import logging
+from pathlib import Path
+from typing import Optional
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from pydantic import BaseModel
+
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_qdrant import QdrantVectorStore
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain.retrievers.multi_query import MultiQueryRetriever
+from langchain.memory import ConversationBufferMemory
+from langchain.chains import ConversationalRetrievalChain
+from langchain.tools import Tool
+from langgraph.graph import StateGraph, END, START
+from typing_extensions import TypedDict, Annotated, Sequence
+from langgraph.graph.message import add_messages
+
+# ── Config ─────────────────────────────────────────────────────────────────
+
+LLM_MODEL      = os.getenv("LLM_MODEL", "Arba/Qwen-Thinking")
+LLM_API_KEY    = os.getenv("LLM_API_KEY", "sk-...")
+LLM_API_BASE   = os.getenv("LLM_API_BASE", "https://apillm.test.arba.gov.ar")
+
+EMBED_MODEL    = os.getenv("EMBED_MODEL", "Qwen/Qwen3-Embedding-0.6B")
+EMBED_API_BASE = os.getenv("EMBED_API_BASE", "http://qwen-embedding-svc.vllm:8000")
+EMBED_DIM      = int(os.getenv("EMBED_DIM", "1024"))
+
+QDRANT_URL     = os.getenv("QDRANT_URL", "http://qdrant-service.rag-system:6333")
+QDRANT_COLL    = os.getenv("QDRANT_COLLECTION", "langchain-poc")
+
+DOCLING_URL    = os.getenv("DOCLING_ENDPOINT", "http://docling.rag-system:5001")
+
+DATA_DIR       = Path("/app/data")
+INPUTS_DIR     = DATA_DIR / "inputs"
+INPUTS_DIR.mkdir(parents=True, exist_ok=True)
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("langchain-poc")
+
+# ── Globals (lazy init) ────────────────────────────────────────────────────
+
+llm: Optional[ChatOpenAI] = None
+embeddings: Optional[OpenAIEmbeddings] = None
+vector_store: Optional[QdrantVectorStore] = None
+retriever: Optional[QdrantVectorStore.as_retriever.__class__] = None  # type: ignore
+chat_memory: Optional[ConversationBufferMemory] = None
+app_state: dict = {"index_loaded": False, "docling_ok": False}
+
+
+def get_llm():
+    global llm
+    if llm is None:
+        llm = ChatOpenAI(
+            model=LLM_MODEL,
+            api_key=LLM_API_KEY,
+            base_url=LLM_API_BASE,
+            temperature=0,
+        )
+    return llm
+
+
+def get_embeddings():
+    global embeddings
+    if embeddings is None:
+        embeddings = OpenAIEmbeddings(
+            model=EMBED_MODEL,
+            api_key="not-needed",
+            base_url=EMBED_API_BASE,
+        )
+    return embeddings
+
+
+def get_vector_store():
+    global vector_store
+    if vector_store is None:
+        emb = get_embeddings()
+        vector_store = QdrantVectorStore.from_existing_collection(
+            embedding=emb,
+            url=QDRANT_URL,
+            collection_name=QDRANT_COLL,
+        )
+        app_state["index_loaded"] = True
+    return vector_store
+
+
+def get_retriever(k: int = 5):
+    vs = get_vector_store()
+    return vs.as_retriever(search_kwargs={"k": k})
+
+
+def get_chat_memory():
+    global chat_memory
+    if chat_memory is None:
+        chat_memory = ConversationBufferMemory(
+            memory_key="chat_history",
+            return_messages=True,
+            output_key="answer",
+        )
+    return chat_memory
+
+
+# ── Docling ────────────────────────────────────────────────────────────────
+
+async def check_docling():
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            r = await client.get(f"{DOCLING_URL}/health")
+            app_state["docling_ok"] = r.status_code == 200
+    except Exception:
+        app_state["docling_ok"] = False
+    return app_state["docling_ok"]
+
+
+SUPPORTED_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".html", ".htm", ".pdf", ".docx"}
+
+
+async def convert_via_docling(file_path: Path) -> Optional[str]:
+    """Send a PDF/DOCX to Docling, return extracted markdown."""
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            with open(file_path, "rb") as f:
+                r = await client.post(
+                    f"{DOCLING_URL}/v1/convert/file",
+                    files={"file": (file_path.name, f, "application/octet-stream")},
+                    data={"to_markdown": True},
+                )
+            if r.status_code == 200:
+                data = r.json()
+                return data.get("markdown") or data.get("text") or data.get("content")
+            log.warning("Docling returned %s: %s", r.status_code, r.text[:200])
+    except Exception as e:
+        log.error("Docling error: %s", e)
+    return None
+
+
+# ── Ingestion ──────────────────────────────────────────────────────────────
+
+def index_documents():
+    """Rebuild the Qdrant vector store from all files in INPUTS_DIR."""
+    global vector_store
+
+    texts = []
+    for fpath in INPUTS_DIR.iterdir():
+        if not fpath.is_file():
+            continue
+        content = fpath.read_text(encoding="utf-8", errors="replace")
+        if content.strip():
+            texts.append(content)
+
+    if not texts:
+        log.warning("No documents to index")
+        return
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1000,
+        chunk_overlap=200,
+        separators=["\n\n", "\n", ".", " ", ""],
+    )
+    chunks = splitter.create_documents(texts)
+
+    emb = get_embeddings()
+    try:
+        # Delete existing collection first
+        from qdrant_client import QdrantClient
+        qc = QdrantClient(url=QDRANT_URL)
+        qc.delete_collection(QDRANT_COLL)
+    except Exception:
+        pass
+
+    vector_store = QdrantVectorStore.from_documents(
+        chunks,
+        embedding=emb,
+        url=QDRANT_URL,
+        collection_name=QDRANT_COLL,
+    )
+    app_state["index_loaded"] = True
+    log.info("Indexed %d chunks in Qdrant collection '%s'", len(chunks), QDRANT_COLL)
+
+
+# ── LangGraph Agent ────────────────────────────────────────────────────────
+
+class AgentState(TypedDict):
+    messages: Annotated[Sequence, add_messages]
+
+
+def create_agent_graph():
+    """Build a simple LangGraph that decides: retrieve or answer directly."""
+
+    retrieval_tool = Tool(
+        name="retrieve_docs",
+        func=lambda q: "\n\n".join(
+            d.page_content for d in get_retriever().invoke(q)
+        ),
+        description="Search the indexed documents for information. Use this when the user asks about the documents.",
+    )
+
+    tools = [retrieval_tool]
+    llm_agent = get_llm().bind_tools(tools)
+
+    def should_continue(state: AgentState):
+        last_msg = state["messages"][-1]
+        return "tools" if last_msg.tool_calls else END
+
+    def call_model(state: AgentState):
+        response = llm_agent.invoke(state["messages"])
+        return {"messages": [response]}
+
+    def call_tool(state: AgentState):
+        last_msg = state["messages"][-1]
+        for tc in last_msg.tool_calls:
+            if tc["name"] == "retrieve_docs":
+                result = retrieval_tool.func(tc["args"]["query"])
+                from langchain_core.messages import ToolMessage
+                return {"messages": [ToolMessage(content=result, tool_call_id=tc["id"])]}
+        return {"messages": []}
+
+    builder = StateGraph(AgentState)
+    builder.add_node("agent", call_model)
+    builder.add_node("action", call_tool)
+    builder.add_edge(START, "agent")
+    builder.add_conditional_edges("agent", should_continue, {"tools": "action", END: END})
+    builder.add_edge("action", "agent")
+
+    return builder.compile()
+
+
+# ── API ────────────────────────────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await check_docling()
+    try:
+        get_vector_store()
+    except Exception:
+        log.warning("No existing Qdrant collection found; run /reindex first")
+    yield
+
+
+app = FastAPI(title="LangChain + LangGraph PoC", version="1.0.0", lifespan=lifespan)
+
+
+class QueryRequest(BaseModel):
+    query: str
+    mode: str = "simple"  # simple | multi-query | agent | chat
+
+
+class QueryResponse(BaseModel):
+    answer: str
+    mode: str
+    sources: list[str] = []
+
+
+class ChatRequest(BaseModel):
+    message: str
+
+
+# ── /health ────────────────────────────────────────────────────────────────
+
+@app.get("/health")
+async def health():
+    inputs = list(INPUTS_DIR.iterdir()) if INPUTS_DIR.exists() else []
+    return {
+        "status": "ok",
+        "index_loaded": app_state["index_loaded"],
+        "docling_available": app_state["docling_ok"],
+        "inputs_count": len(inputs),
+    }
+
+
+# ── /ingest ────────────────────────────────────────────────────────────────
+
+@app.post("/ingest")
+async def ingest(file: UploadFile = File(...)):
+    ext = Path(file.filename).suffix.lower()
+
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(400, f"Unsupported file type: {ext}")
+
+    temp_path = DATA_DIR / f"upload_{file.filename}"
+    with open(temp_path, "wb") as f:
+        content = await file.read()
+        f.write(content)
+
+    if ext in {".pdf", ".docx"}:
+        if not app_state["docling_ok"]:
+            raise HTTPException(503, "Docling not available for PDF/DOCX conversion")
+        markdown = await convert_via_docling(temp_path)
+        if markdown is None:
+            raise HTTPException(500, "Docling conversion failed")
+        out_path = INPUTS_DIR / f"{file.filename}.md"
+        out_path.write_text(markdown, encoding="utf-8")
+        log.info("Converted %s -> %s via Docling (%d chars)", file.filename, out_path.name, len(markdown))
+    else:
+        import shutil
+        shutil.move(str(temp_path), str(INPUTS_DIR / file.filename))
+        log.info("Saved %s directly to inputs", file.filename)
+
+    if temp_path.exists():
+        temp_path.unlink()
+
+    return {"status": "ok", "file": file.filename, "action": "converted" if ext in {".pdf", ".docx"} else "saved"}
+
+
+# ── /inputs ────────────────────────────────────────────────────────────────
+
+@app.get("/inputs")
+async def list_inputs():
+    if not INPUTS_DIR.exists():
+        return {"files": []}
+    files = []
+    for f in INPUTS_DIR.iterdir():
+        if f.is_file():
+            files.append({"name": f.name, "size_bytes": f.stat().st_size})
+    return {"files": files}
+
+
+# ── /reindex ───────────────────────────────────────────────────────────────
+
+@app.post("/reindex")
+async def reindex():
+    index_documents()
+    return {"status": "ok", "message": f"Index rebuilt in Qdrant collection '{QDRANT_COLL}'"}
+
+
+# ── /query ─────────────────────────────────────────────────────────────────
+
+def _simple_query(query: str) -> QueryResponse:
+    ret = get_retriever()
+    docs = ret.invoke(query)
+    context = "\n\n".join(d.page_content for d in docs)
+    prompt = f"""Answer the question based on the context below.
+
+Context:
+{context}
+
+Question: {query}
+
+Answer (in Spanish):"""
+    answer = get_llm().invoke(prompt)
+    return QueryResponse(
+        answer=answer.content,
+        mode="simple",
+        sources=[d.metadata.get("source", "") for d in docs if d.metadata.get("source")],
+    )
+
+
+def _multi_query(query: str) -> QueryResponse:
+    ret = get_retriever(k=5)
+    mq_retriever = MultiQueryRetriever.from_llm(
+        retriever=ret,
+        llm=get_llm(),
+    )
+    docs = mq_retriever.invoke(query)
+    context = "\n\n".join(d.page_content for d in docs)
+    prompt = f"""Answer the question based on the context below.
+
+Context:
+{context}
+
+Question: {query}
+
+Answer (in Spanish):"""
+    answer = get_llm().invoke(prompt)
+    return QueryResponse(
+        answer=answer.content,
+        mode="multi-query",
+        sources=[d.metadata.get("source", "") for d in docs if d.metadata.get("source")],
+    )
+
+
+def _agent_query(query: str) -> QueryResponse:
+    graph = create_agent_graph()
+    result = graph.invoke({"messages": [("human", query)]})
+    last_msg = result["messages"][-1]
+    return QueryResponse(
+        answer=last_msg.content,
+        mode="agent",
+        sources=[],
+    )
+
+
+def _chat_query(query: str) -> QueryResponse:
+    mem = get_chat_memory()
+    qa = ConversationalRetrievalChain.from_llm(
+        llm=get_llm(),
+        retriever=get_retriever(k=5),
+        memory=mem,
+        verbose=False,
+    )
+    result = qa.invoke({"question": query})
+    return QueryResponse(
+        answer=result["answer"],
+        mode="chat",
+        sources=[],
+    )
+
+
+@app.post("/query", response_model=QueryResponse)
+async def query(req: QueryRequest):
+    if not app_state["index_loaded"]:
+        raise HTTPException(400, "No index loaded. Upload documents and call /reindex first")
+
+    mode = req.mode.strip().lower()
+
+    if mode == "simple":
+        return _simple_query(req.query)
+    elif mode == "multi-query":
+        return _multi_query(req.query)
+    elif mode == "agent":
+        return _agent_query(req.query)
+    elif mode == "chat":
+        return _chat_query(req.query)
+    else:
+        raise HTTPException(400, f"Unknown mode: {mode}. Use: simple, multi-query, agent, chat")
+
+
+# ── /chat alias ────────────────────────────────────────────────────────────
+
+@app.post("/chat")
+async def chat(req: ChatRequest):
+    return await query(QueryRequest(query=req.message, mode="chat"))
+
+
+# ── Main ───────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("server:app", host="0.0.0.0", port=8000)
