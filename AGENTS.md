@@ -4,7 +4,7 @@
 
 PoC de LangChain + LangGraph con 4 modos de consulta (simple, multi-query, agent, chat) sobre cluster RKE2 de ARBA.
 
-URL del repo: https://gitlab.arba.gov.ar/infraestructura/infra-ia/langchain-poc
+URL del repo: https://gitlab.arba.gov.ar/infraestructura/infra-ia/rags/langchain-poc
 
 ## Cluster
 
