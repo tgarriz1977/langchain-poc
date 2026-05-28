@@ -31,6 +31,9 @@ from langgraph.graph import StateGraph, END, START
 from typing_extensions import TypedDict, Annotated, Sequence
 from langgraph.graph.message import add_messages
 
+# LangFuse tracing
+from langfuse.callback import CallbackHandler
+
 # ── Config ─────────────────────────────────────────────────────────────────
 
 LLM_MODEL      = os.getenv("LLM_MODEL", "Arba/Qwen-Thinking")
@@ -52,6 +55,23 @@ INPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("langchain-poc")
+
+# ── LangFuse tracing config ────────────────────────────────────────────────
+
+LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
+LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
+LANGFUSE_HOST       = os.getenv("LANGFUSE_HOST", "")
+
+langfuse_handler: Optional[CallbackHandler] = None
+if LANGFUSE_SECRET_KEY and LANGFUSE_PUBLIC_KEY and LANGFUSE_HOST:
+    langfuse_handler = CallbackHandler(
+        secret_key=LANGFUSE_SECRET_KEY,
+        public_key=LANGFUSE_PUBLIC_KEY,
+        host=LANGFUSE_HOST,
+    )
+    log.info("LangFuse tracing enabled — host: %s", LANGFUSE_HOST)
+else:
+    log.info("LangFuse tracing disabled — set LANGFUSE_SECRET_KEY, LANGFUSE_PUBLIC_KEY, LANGFUSE_HOST")
 
 # ── Globals (lazy init) ────────────────────────────────────────────────────
 
@@ -352,7 +372,8 @@ Context:
 Question: {query}
 
 Answer (in Spanish):"""
-    answer = get_llm().invoke(prompt)
+    _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
+    answer = get_llm().invoke(prompt, config=_lf_config)
     return QueryResponse(
         answer=answer.content,
         mode="simple",
@@ -366,7 +387,8 @@ def _multi_query(query: str) -> QueryResponse:
         retriever=ret,
         llm=get_llm(),
     )
-    docs = mq_retriever.invoke(query)
+    _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
+    docs = mq_retriever.invoke(query, config=_lf_config)
     context = "\n\n".join(d.page_content for d in docs)
     prompt = f"""Answer the question based on the context below.
 
@@ -376,7 +398,7 @@ Context:
 Question: {query}
 
 Answer (in Spanish):"""
-    answer = get_llm().invoke(prompt)
+    answer = get_llm().invoke(prompt, config=_lf_config)
     return QueryResponse(
         answer=answer.content,
         mode="multi-query",
@@ -386,7 +408,8 @@ Answer (in Spanish):"""
 
 def _agent_query(query: str) -> QueryResponse:
     graph = create_agent_graph()
-    result = graph.invoke({"messages": [("human", query)]})
+    _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
+    result = graph.invoke({"messages": [("human", query)]}, config=_lf_config)
     last_msg = result["messages"][-1]
     return QueryResponse(
         answer=last_msg.content,
@@ -403,7 +426,8 @@ def _chat_query(query: str) -> QueryResponse:
         memory=mem,
         verbose=False,
     )
-    result = qa.invoke({"question": query})
+    _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
+    result = qa.invoke({"question": query}, config=_lf_config)
     return QueryResponse(
         answer=result["answer"],
         mode="chat",

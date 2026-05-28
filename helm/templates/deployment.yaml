@@ -47,6 +47,12 @@ spec:
               value: {{ .Values.qdrant.collection }}
             - name: DOCLING_ENDPOINT
               value: {{ .Values.docling.endpoint }}
+            - name: LANGFUSE_SECRET_KEY
+              value: {{ .Values.langfuse.secret_key | quote }}
+            - name: LANGFUSE_PUBLIC_KEY
+              value: {{ .Values.langfuse.public_key | quote }}
+            - name: LANGFUSE_HOST
+              value: {{ .Values.langfuse.host | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:

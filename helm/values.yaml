@@ -1,8 +1,8 @@
 replicaCount: 1
 
 image:
-  repository: registry.gitlab.arba.gov.ar/infraestructura/infra-ia/langchain-poc/langchain-api
-  tag: latest
+  repository: registry.arba.gov.ar/infraestructura/langchain
+  tag: "0.1"
   pullPolicy: IfNotPresent
 
 service:
@@ -36,7 +36,7 @@ persistence:
 
 # ── Infra ──────────────────────────────────────────────────────────
 llm:
-  api_key: "sk-ma1...FEUQ"
+  api_key: "sk-hWP...Mv4w"
   model: "Arba/Qwen-Thinking"
   api_base: "https://apillm.test.arba.gov.ar"
 
@@ -51,3 +51,9 @@ qdrant:
 
 docling:
   endpoint: "http://docling.rag-system:5001"
+
+# ── LangFuse ─────────────────────────────────────────────────────────
+langfuse:
+  secret_key: "sk-lf-edb2e88f-74dc-421d-bb75-adb9af056567"
+  public_key: "pk-lf-82d7601b-4584-4005-975f-e59d617ca74f"
+  host: "https://langfuse.test.arba.gov.ar"

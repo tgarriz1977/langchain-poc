@@ -6,6 +6,7 @@ RUN pip install --no-cache-dir \
     langchain-openai \
     langgraph \
     langchain-qdrant \
+    langfuse \
     fastapi \
     uvicorn \
     python-multipart \
