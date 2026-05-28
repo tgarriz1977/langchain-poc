@@ -37,7 +37,7 @@ from langfuse.callback import CallbackHandler
 # ── Config ─────────────────────────────────────────────────────────────────
 
 LLM_MODEL      = os.getenv("LLM_MODEL", "Arba/Qwen-Thinking")
-LLM_API_KEY    = os.getenv("LLM_API_KEY", "sk-...")
+LLM_API_KEY    = os.getenv("LLM_API_KEY", "sk-cf4MDytpGq0Jae2Kz6DvzA")
 LLM_API_BASE   = os.getenv("LLM_API_BASE", "https://apillm.test.arba.gov.ar")
 
 EMBED_MODEL    = os.getenv("EMBED_MODEL", "Qwen/Qwen3-Embedding-0.6B")

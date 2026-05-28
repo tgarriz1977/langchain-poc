@@ -36,7 +36,7 @@ persistence:
 
 # ── Infra ──────────────────────────────────────────────────────────
 llm:
-  api_key: "sk-hWP...Mv4w"
+  api_key: "sk-cf4MDytpGq0Jae2Kz6DvzA"
   model: "Arba/Qwen-Thinking"
   api_base: "https://apillm.test.arba.gov.ar"
 
