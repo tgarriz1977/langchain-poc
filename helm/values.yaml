@@ -2,15 +2,15 @@ replicaCount: 1
 
 image:
   repository: registry.arba.gov.ar/infraestructura/langchain
-  tag: "0.1"
-  pullPolicy: IfNotPresent
+  tag: "0.2"
+  pullPolicy: Always
 
 service:
   type: ClusterIP
   port: 8000
 
 ingress:
-  enabled: false
+  enabled: true
   className: nginx
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: 100m

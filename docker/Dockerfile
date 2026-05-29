@@ -1,17 +1,18 @@
 FROM python:3.12-slim
 
 RUN pip install --no-cache-dir \
-    langchain \
-    langchain-community \
-    langchain-openai \
+    langchain==0.2.16 \
+    langchain-community==0.2.16 \
+    langchain-openai==0.1.23 \
     langgraph \
     langchain-qdrant \
-    langfuse \
+    langchain-text-splitters \
     fastapi \
     uvicorn \
     python-multipart \
     httpx \
-    qdrant-client
+    qdrant-client \
+    langfuse>=2.0
 
 COPY server.py /app/server.py
 WORKDIR /app

@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_qdrant import QdrantVectorStore
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain.retrievers.multi_query import MultiQueryRetriever
 from langchain.memory import ConversationBufferMemory
 from langchain.chains import ConversationalRetrievalChain
@@ -30,9 +30,6 @@ from langchain.tools import Tool
 from langgraph.graph import StateGraph, END, START
 from typing_extensions import TypedDict, Annotated, Sequence
 from langgraph.graph.message import add_messages
-
-# LangFuse tracing
-from langfuse.callback import CallbackHandler
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
@@ -62,14 +59,18 @@ LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_HOST       = os.getenv("LANGFUSE_HOST", "")
 
-langfuse_handler: Optional[CallbackHandler] = None
+langfuse_handler = None
 if LANGFUSE_SECRET_KEY and LANGFUSE_PUBLIC_KEY and LANGFUSE_HOST:
-    langfuse_handler = CallbackHandler(
-        secret_key=LANGFUSE_SECRET_KEY,
-        public_key=LANGFUSE_PUBLIC_KEY,
-        host=LANGFUSE_HOST,
-    )
-    log.info("LangFuse tracing enabled — host: %s", LANGFUSE_HOST)
+    try:
+        from langfuse.callback import CallbackHandler
+        langfuse_handler = CallbackHandler(
+            secret_key=LANGFUSE_SECRET_KEY,
+            public_key=LANGFUSE_PUBLIC_KEY,
+            host=LANGFUSE_HOST,
+        )
+        log.info("LangFuse tracing enabled — host: %s", LANGFUSE_HOST)
+    except Exception as e:
+        log.warning("LangFuse not available: %s", e)
 else:
     log.info("LangFuse tracing disabled — set LANGFUSE_SECRET_KEY, LANGFUSE_PUBLIC_KEY, LANGFUSE_HOST")
 
@@ -162,6 +163,8 @@ async def convert_via_docling(file_path: Path) -> Optional[str]:
                 )
             if r.status_code == 200:
                 data = r.json()
+                if "document" in data and "md_content" in data["document"]:
+                    return data["document"]["md_content"]
                 return data.get("markdown") or data.get("text") or data.get("content")
             log.warning("Docling returned %s: %s", r.status_code, r.text[:200])
     except Exception as e:
