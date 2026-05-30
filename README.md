@@ -40,52 +40,68 @@ Este PoC expone 4 modos de consulta: vector search simple, multi-query retrieval
 | **agent** | LangGraph StateGraph que decide autonomamente si recuperar documentos o responder |
 | **chat** | Conversacional con memoria (ConversationBufferMemory) |
 
-#### Explicacion detallada
+Los 4 modos están implementados con componentes oficiales de LangChain y LangGraph.
+Cada uno usa un enfoque diferente de recuperación y generación, documentado
+con sus referencias oficiales abajo.
 
-**Simple** — Busqueda vectorial directa (RAG clasico via LangChain)
+#### simple — Vector store retriever
 
-Convierte tu pregunta en un vector (embedding), busca los chunks mas parecidos en Qdrant, y se los pasa al LLM via LangChain `RetrievalQA`.
+Referencia oficial: [Vector store retriever](https://python.langchain.com/docs/how_to/vectorstore_retriever/)
+
+Convierte el `QdrantVectorStore` en un retriever vía `as_retriever()`, que
+envuelve la búsqueda por similitud y expone una interfaz `invoke()` simple.
+Es el punto de partida estándar para RAG en LangChain.
 
 ```
-Pregunta → embedding → Qdrant → contexto → LLM → respuesta
+Pregunta → embedding → Qdrant (búsqueda similitud) → contexto → LLM → respuesta
 ```
 
-- *Cuando usarlo:* preguntas concretas donde la respuesta esta en un documento especifico
-- *Pros:* rapido, bajo consumo de LLM
-- *Contras:* no explora multiples perspectivas
+- **Cuándo usarlo:** preguntas concretas donde la respuesta está en un documento específico
+- **Pros:** rápido, bajo consumo de LLM
+- **Contras:** no explora múltiples perspectivas
 
 ---
 
-**Multi-query** — Variaciones de la pregunta
+#### multi-query — MultiQueryRetriever
 
-Usa `MultiQueryRetriever` de LangChain. El LLM genera 3-5 formas distintas de preguntar lo mismo, recupera chunks para cada variante, y combina todos los resultados. Cubre mas angulos de la respuesta.
+Referencia oficial: [MultiQueryRetriever](https://python.langchain.com/docs/how_to/MultiQueryRetriever/)
+
+Genera automáticamente **3-5 paráfrasis** de la pregunta original usando el LLM,
+ejecuta todas contra el retriever subyacente, y **deduplica y combina** los
+resultados. Mejora el recall cubriendo sinónimos y formulaciones alternativas.
 
 ```
-"Que dice sobre impuestos?"
+"¿Qué dice sobre impuestos?"
          ↓
    ┌────┴────┐
-   ├ "cual es la normativa impositiva?"
-   ├ "que menciona sobre tributos?"
-   ├ "cuales son las obligaciones fiscales?"
+   ├ "¿cuál es la normativa impositiva?"
+   ├ "¿qué menciona sobre tributos?"
+   ├ "¿cuáles son las obligaciones fiscales?"
    └──────────────────────────┘
          ↓
     Qdrant busca para cada una
          ↓
-    Combina chunks → LLM → respuesta
+    Deduplica y combina chunks → LLM → respuesta
 ```
 
-- *Cuando usarlo:* cuando no estas seguro de como formular la pregunta, o cuando un solo query puede omitir informacion relevante
-- *Pros:* mejor recall, cubre sinonimos y redacciones alternativas
-- *Contras:* 3-5 llamadas a Qdrant por query, un poco mas lento
+- **Cuándo usarlo:** cuando no estás seguro de cómo formular la pregunta, o
+  cuando un solo query puede omitir información relevante
+- **Pros:** mejor recall, cubre sinónimos y redacciones alternativas
+- **Contras:** 3-5 llamadas a Qdrant por query, un poco más lento
 
 ---
 
-**Agent** — Agente autónomo con LangGraph
+#### agent — LangGraph StateGraph con tool binding
 
-Usa LangGraph `StateGraph`. El agente tiene una herramienta (`retrieve_docs`) y **decide por sí mismo** si necesita buscar documentos o si puede responder directamente.
+Referencia oficial: [LangGraph Agent Tutorial](https://langchain-ai.github.io/langgraph/tutorials/agent/)
+
+Construye un **agente reactivo** con `StateGraph` que tiene una herramienta
+(`retrieve_docs`) y **decide por sí mismo** — mediante una llamada al LLM —
+si necesita buscar documentos o responder directamente. El agente itera
+llamando herramientas hasta tener contexto suficiente.
 
 ```
-Usuario: "que dice el doc 5?"
+Usuario: "¿qué dice el doc 5?"
          ↓
    ┌──────────────┐
    │  Agente LLM  │ ← decide si necesita buscar
@@ -100,28 +116,34 @@ Usuario: "que dice el doc 5?"
    └──────────────┘
 ```
 
-- *Cuando usarlo:* queries donde no sabes si la respuesta esta en los docs o el LLM puede responder de su conocimiento general
-- *Pros:* flexible, evita busquedas innecesarias, ciclo de decision autonomo
-- *Contras:* mas llamadas al LLM, puede alucinar si decide no buscar
+- **Cuándo usarlo:** queries donde no sabés si la respuesta está en los docs
+  o el LLM puede responder de su conocimiento general
+- **Pros:** flexible, evita búsquedas innecesarias, ciclo de decisión autónomo
+- **Contras:** más llamadas al LLM, puede alucinar si decide no buscar
 
 ---
 
-**Chat** — Conversacional con memoria
+#### chat — Conversacional con memoria
 
-Igual que Simple pero con `ConversationBufferMemory` de LangChain. Mantiene el historial entre turnos.
+Referencia oficial: [Chat with vector DB docs](https://python.langchain.com/docs/how_to/chat_vector_db_docs/)
+
+Usa `ConversationalRetrievalChain` (o el patrón moderno
+`create_history_aware_retriever` + `create_retrieval_chain`) combinado con
+`ConversationBufferMemory`. Reformula la pregunta del usuario en contexto
+del historial de chat, recupera documentos relevantes y responde.
 
 ```
-Turno 1: "Que dice sobre el impuesto a las ganancias?"
+Turno 1: "¿Qué dice sobre el impuesto a las ganancias?"
           → busca chunks + responde + guarda en memoria
 
-Turno 2: "Y como se calcula?"
+Turno 2: "¿Y cómo se calcula?"
           → el LLM ya sabe que hablamos de ganancias
           → busca chunks + responde considerando el historial
 ```
 
-- *Cuando usarlo:* sesiones largas donde queres profundizar sin repetir contexto
-- *Pros:* fluido, natural
-- *Contras:* memoria en el pod (se pierde al reiniciar)
+- **Cuándo usarlo:** sesiones largas donde querés profundizar sin repetir contexto
+- **Pros:** fluido, natural
+- **Contras:** memoria en el pod (se pierde al reiniciar)
 
 ### Componentes
 
@@ -231,6 +253,7 @@ El tracing via [LangFuse](https://langfuse.test.arba.gov.ar) esta integrado y ha
 
 | Variable | Descripcion | Default |
 |---|---|---|
+| `LLM_MODEL` | Modelo LLM usado | `Arba/Qwen-Flash` |
 | `LANGFUSE_SECRET_KEY` | Secret key del proyecto LangFuse | `sk-lf-...6567` |
 | `LANGFUSE_PUBLIC_KEY` | Public key del proyecto LangFuse | `pk-lf-82d7...` |
 | `LANGFUSE_HOST` | URL del servidor LangFuse | `https://langfuse.test.arba.gov.ar` |
@@ -243,16 +266,47 @@ El handler usa `langfuse.langchain.CallbackHandler` (langfuse SDK 4.x). Las env 
 2. Ir al proyecto LangChain
 3. Cada query genera traces con los callbacks de LangChain
 
+## Resultados de evaluación
+
+Evaluación sobre **47 PDFs** de órdenes de compra reales, con
+**Qwen-Flash** como LLM y **Qwen3-Embedding-0.6B** como embedding.
+
+| Modo | Consultas | Errores | Lat. promedio |
+|------|-----------|---------|--------------|
+| simple | 15 | 0 ✅ | 14,073ms |
+| multi-query | 15 | 0 ✅ | 9,624ms |
+| agent | 15 | 0 ✅ | 9,281ms |
+| chat | 15 | 0 ✅ | 7,387ms |
+
+**LangFuse:** Sesión `eval-773e8206` en [dashboard](https://langfuse.test.arba.gov.ar).
+
+### Mejora vs Qwen-Thinking
+
+Comparando contra la evaluación inicial con Qwen-Thinking:
+
+| Modo | Qwen-Thinking | Qwen-Flash | Mejora |
+|------|--------------|------------|--------|
+| simple | 40,319ms (0 err) | 14,073ms (0 err) | **2.8x** |
+| multi-query | 59,935ms (0 err) | 9,624ms (0 err) | **6.2x** |
+| agent | 31,108ms (13 err) | 9,281ms (0 err) | **3.3x + sin fallos** |
+| chat | 26ms (15 err — roto) | 7,387ms (0 err) | **Ahora funcional** |
+
+> Con Qwen-Thinking, el modo `chat` respondía con 26ms pero **no recuperaba contexto**
+> (15 errores = preguntas sin respuesta real). Con Qwen-Flash, los 4 modos funcionan
+> sin errores y con latencias predecibles.
+
 ## Notas tecnicas
 
 **Lazy Qdrant init:** El servidor arranca sin esperar a Qdrant. El vector store se carga en el primer `POST /query` o `POST /reindex`. Esto evita que el pod crashee si Qdrant no esta disponible al iniciar.
 
 **Custom embeddings:** Se usa `VLLMEmbeddings` (httpx directo a vLLM) en vez de `langchain_openai.OpenAIEmbeddings`, porque esta ultima se cuelga con el endpoint de embeddings de vLLM. Mas simple y confiable.
 
+**Embedding API base:** Se agrega `/v1/embeddings` al endpoint de vLLM porque el servidor espera rutas estilo OpenAI (`/v1/embeddings`), no la raíz.
+
 ## Diferencia con los otros PoCs
 
 | Aspecto | LightRAG | MS GraphRAG | LlamaIndex | **LangChain + LangGraph** |
-|---|---|---|---|---|
+|---------|----------|-------------|------------|--------------------------|
 | Enfoque | Knowledge Graph | Entity extraction | Query routing | **Pipelines flexibles + agentes** |
 | WebUI | Si (React) | No | No | **No (solo API)** |
 | Modos de query | local/global/hybrid | local/global/drift | simple/subquestion/chat | **simple/multi-query/agent/chat** |
@@ -263,6 +317,15 @@ El handler usa `langfuse.langchain.CallbackHandler` (langfuse SDK 4.x). Las env 
 | Complejidad de setup | Baja | Media | Media | **Alta** |
 | Vector store | Qdrant | LanceDB | Qdrant | **Qdrant** |
 | Indexacion | Automatica | Manual | Manual (/reindex) | **Manual (/reindex)** |
+
+## Referencias oficiales
+
+- [Vector store retriever](https://python.langchain.com/docs/how_to/vectorstore_retriever/) — `as_retriever()` para QdrantVectorStore (modo simple)
+- [MultiQueryRetriever](https://python.langchain.com/docs/how_to/MultiQueryRetriever/) — generación de query variations (modo multi-query)
+- [LangGraph Agent Tutorial](https://langchain-ai.github.io/langgraph/tutorials/agent/) — StateGraph con tool binding (modo agent)
+- [Chat with vector DB docs](https://python.langchain.com/docs/how_to/chat_vector_db_docs/) — retrieve + chat history (modo chat)
+- [LangChain Qdrant integration](https://python.langchain.com/docs/integrations/vectorstores/qdrant/) — documentación oficial del vector store
+- [LangFuse + LangChain](https://langfuse.com/docs/integrations/langchain) — tracing con CallbackHandler
 
 ## Undeploy
 
