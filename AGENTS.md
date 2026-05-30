@@ -79,7 +79,10 @@ langchain-poc/
 - **No hay WebUI** — solo API REST
 - **Coleccion Qdrant**: `langchain-poc` — no se mezcla con otros PoCs
 - **Indexacion explicita**: `POST /reindex` (no es automatica)
+- **Lazy Qdrant init**: El servidor arranca sin Qdrant; se conecta en el primer query/reindex
+- **Custom embeddings**: `VLLMEmbeddings` via httpx directo (bypassa bug de `langchain_openai`)
 - **LangGraph agent**: el modo `agent` usa un StateGraph con decision autonomica (decide si buscar docs o responder directamente)
 - **MultiQueryRetriever**: el modo `multi-query` genera variaciones de la pregunta para cubrir mas angulos
-- **Imagen Docker**: necesita build y push manual al Container Registry de GitLab
+- **Imagen Docker**: build + push manual al Container Registry de Harbor (`registry.arba.gov.ar/infraestructura/langchain:<tag>`)
+- **LangFuse**: tracing activo via `langfuse.langchain.CallbackHandler` (SDK 4.x). Las env vars estan en `values.yaml`. Dashboard: https://langfuse.test.arba.gov.ar
 - **Permisos**: no se puede deployar desde esta maquina (lector-sa) — el chart queda listo para aplicar con permisos

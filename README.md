@@ -207,6 +207,48 @@ curl -X POST $BASE_URL/query \
   -d '{"query": "seguime hablando del tema", "mode": "chat"}'
 ```
 
+## Build de imagen
+
+```bash
+cd ~/labs/langchain-poc
+
+# Buildear
+docker build -t registry.arba.gov.ar/infraestructura/langchain:<tag> -f docker/Dockerfile docker/
+
+# Pushear a Harbor
+docker push registry.arba.gov.ar/infraestructura/langchain:<tag>
+
+# Actualizar tag en helm/values.yaml y deployar
+sed -i 's/tag: ".*"/tag: "<tag>"/' helm/values.yaml
+helm upgrade --install langchain ./helm --namespace langchain --create-namespace
+```
+
+> El tag actual en produccion es `0.7`.
+
+## Observabilidad con LangFuse
+
+El tracing via [LangFuse](https://langfuse.test.arba.gov.ar) esta integrado y habilitado por defecto. Se configura via variables de entorno:
+
+| Variable | Descripcion | Default |
+|---|---|---|
+| `LANGFUSE_SECRET_KEY` | Secret key del proyecto LangFuse | `sk-lf-...6567` |
+| `LANGFUSE_PUBLIC_KEY` | Public key del proyecto LangFuse | `pk-lf-82d7...` |
+| `LANGFUSE_HOST` | URL del servidor LangFuse | `https://langfuse.test.arba.gov.ar` |
+
+El handler usa `langfuse.langchain.CallbackHandler` (langfuse SDK 4.x). Las env vars ya estan configuradas en el Helm chart (`values.yaml`).
+
+### Ver traces
+
+1. Abrir https://langfuse.test.arba.gov.ar
+2. Ir al proyecto LangChain
+3. Cada query genera traces con los callbacks de LangChain
+
+## Notas tecnicas
+
+**Lazy Qdrant init:** El servidor arranca sin esperar a Qdrant. El vector store se carga en el primer `POST /query` o `POST /reindex`. Esto evita que el pod crashee si Qdrant no esta disponible al iniciar.
+
+**Custom embeddings:** Se usa `VLLMEmbeddings` (httpx directo a vLLM) en vez de `langchain_openai.OpenAIEmbeddings`, porque esta ultima se cuelga con el endpoint de embeddings de vLLM. Mas simple y confiable.
+
 ## Diferencia con los otros PoCs
 
 | Aspecto | LightRAG | MS GraphRAG | LlamaIndex | **LangChain + LangGraph** |
