@@ -33,7 +33,7 @@ from langgraph.graph.message import add_messages
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
-LLM_MODEL      = os.getenv("LLM_MODEL", "Arba/Qwen-Thinking")
+LLM_MODEL      = os.getenv("LLM_MODEL", "Arba/Qwen-Flash")
 LLM_API_KEY    = os.getenv("LLM_API_KEY", "sk-cf4MDytpGq0Jae2Kz6DvzA")
 LLM_API_BASE   = os.getenv("LLM_API_BASE", "https://apillm.test.arba.gov.ar")
 
@@ -95,9 +95,12 @@ def get_llm():
 def get_embeddings():
     global embeddings
     if embeddings is None:
-        class VLLMEmbeddings:
+        from langchain_core.embeddings import Embeddings
+
+        class VLLMEmbeddings(Embeddings):
             """Custom embeddings using httpx directly for vLLM (bypasses langchain_openai bug)."""
             def __init__(self, model, api_base):
+                super().__init__()
                 self.model = model
                 self._api_base = api_base.rstrip("/") + "/v1/embeddings"
 
@@ -453,6 +456,12 @@ def _chat_query(query: str) -> QueryResponse:
 
 @app.post("/query", response_model=QueryResponse)
 async def query(req: QueryRequest):
+    # Lazy load: try to load Qdrant on every query if index not ready
+    if not app_state["index_loaded"]:
+        try:
+            get_vector_store()
+        except Exception:
+            pass
     if not app_state["index_loaded"]:
         raise HTTPException(400, "No index loaded. Upload documents and call /reindex first")
 

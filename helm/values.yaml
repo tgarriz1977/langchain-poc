@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: registry.arba.gov.ar/infraestructura/langchain
-  tag: "0.7"
+  tag: "0.10"
   pullPolicy: Always
 
 service:
@@ -37,7 +37,7 @@ persistence:
 # ── Infra ──────────────────────────────────────────────────────────
 llm:
   api_key: "sk-cf4MDytpGq0Jae2Kz6DvzA"
-  model: "Arba/Qwen-Thinking"
+  model: "Arba/Qwen-Flash"
   api_base: "https://apillm.test.arba.gov.ar"
 
 embed:
