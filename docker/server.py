@@ -1,15 +1,19 @@
-"""
-LangChain + LangGraph PoC — Multi-mode RAG API.
+"""LangChain + LangGraph PoC — Multi-mode RAG API with Smart Query Router.
 
 Modes:
   simple       — Basic vector search via LangChain Qdrant
   multi-query  — MultiQueryRetriever (generates query variations)
   agent        — LangGraph agent with retrieval tool (decision-making)
   chat         — Vector search with conversation memory
+  direct       — Direct LLM response without RAG (for out-of-context questions)
+
+Smart Query Router:
+  POST /query-smart — Auto-classifies the question and selects the optimal mode
 """
 
 import os
 import json
+import time
 import tempfile
 import logging
 from pathlib import Path
@@ -18,7 +22,8 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, UploadFile, File, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from openai import AsyncOpenAI
 
 from langchain_openai import ChatOpenAI
 from langchain_qdrant import QdrantVectorStore
@@ -454,6 +459,138 @@ def _chat_query(query: str) -> QueryResponse:
     )
 
 
+def _direct_query(query: str) -> QueryResponse:
+    _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
+    answer = get_llm().invoke(query, config=_lf_config)
+    return QueryResponse(
+        answer=answer.content,
+        mode="direct",
+        sources=[],
+    )
+
+
+# ── Smart Query Router ──────────────────────────────────────────────────────
+
+TYPE_TO_MODE = {
+    "exacta": "simple",
+    "tematica": "multi-query",
+    "comparacion": "agent",
+    "chat": "chat",
+    "fuera-de-contexto": "direct",
+}
+
+_EXACTA_KEYWORDS = [
+    "cuál es el monto", "cuál es el importe", "cuánto es",
+    "qué fecha", "cuál es el número", "cuál es el cuit",
+    "cuál es el proveedor", "qué proveedor", "número de orden",
+    "número de oc", "importe total", "monto total",
+    "detalle", "cuál es el total", "lista los items", "listá los ítems",
+]
+_COMPARACION_KEYWORDS = [
+    "compar", "diferencia entre", "vs ", " versus", "mejor", "peor",
+    "más alto", "más bajo", "mayor", "menor", "distinto",
+]
+_FUERA_CONTEXTO_KEYWORDS = [
+    "capital de", "presidente de", "receta", "cocinar", "huevo frito",
+    "clima", "temperatura", "deporte", "fútbol", "película",
+    "canción", "playa", "vacaciones", "cumpleaños", "mascota",
+    "universo", "planeta", "historia de", "inventor", "color",
+]
+
+
+def _pre_classify(query: str) -> str | None:
+    q = query.lower().strip()
+    for kw in _FUERA_CONTEXTO_KEYWORDS:
+        if kw in q:
+            return "fuera-de-contexto"
+    for kw in _EXACTA_KEYWORDS:
+        if kw in q:
+            return "exacta"
+    for kw in _COMPARACION_KEYWORDS:
+        if kw in q:
+            return "comparacion"
+    return None
+
+
+CLASSIFICATION_PROMPT = """Sos un clasificador de preguntas para un sistema RAG de órdenes de compra.
+
+Clasificá la pregunta en EXACTAMENTE UNO de estos 5 tipos:
+
+1. **exacta**: Pregunta sobre un DATO LITERAL Y PUNTUAL. Busca un valor específico: monto, fecha, número de OC, nombre de proveedor, CUIT, items de una OC concreta.
+   ✅ ej: "¿Cuánto es el monto de la OC 4041-25?"
+   ✅ ej: "¿Qué fecha tiene el documento IF-2025-12214218?"
+   ❌ NO es exacta si pide comparar o resumir
+
+2. **tematica**: Pregunta sobre TEMAS, PATRONES O TENDENCIAS que abarcan VARIOS documentos.
+   ✅ ej: "¿Qué temas cubren estas órdenes de compra?"
+   ✅ ej: "¿Cuántas OC superan el millón de pesos?"
+   ✅ ej: "¿Qué tipo de servicios contrata ARBA?"
+   ❌ NO es temática si pregunta por una OC específica
+
+3. **comparacion**: Pregunta que COMPARA DOS O MÁS elementos.
+   ✅ ej: "Compará las OC de Sicoli y Casal"
+   ✅ ej: "¿Cuál es la diferencia entre Resolución e INT?"
+   ✅ ej: "¿Cuál es el monto más alto entre TE FITI y Distribon?"
+
+4. **chat**: Pregunta conversacional que retoma el hilo de una conversación anterior.
+   ✅ ej: "Seguime explicando"
+   ✅ ej: "¿Y cómo se calcula eso?"
+   ✅ ej: "Dame más detalles del punto anterior"
+   ❌ NO es chat si es la primera pregunta o no referencia conversación previa
+
+5. **fuera-de-contexto**: Pregunta que NO TIENE NADA QUE VER con órdenes de compra, proveedores, montos, servicios administrativos.
+   ✅ ej: "¿Cuál es la capital de Francia?"
+   ✅ ej: "¿Cómo se hace un huevo frito?"
+   ✅ ej: "¿Quién ganó el mundial?"
+   ❌ NO es fuera-de-contexto si menciona OC, proveedores, montos, servicios
+
+Respondé SOLO con una palabra: exacta, tematica, comparacion, chat, o fuera-de-contexto.
+
+Pregunta: {query}"""
+
+
+async def classify_question(query: str) -> str:
+    pre = _pre_classify(query)
+    if pre:
+        log.info(f"SmartRouter: pre-classified as '{pre}'")
+        return pre
+
+    client = AsyncOpenAI(base_url=LLM_API_BASE, api_key=LLM_API_KEY)
+    try:
+        resp = await client.chat.completions.create(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "system", "content": CLASSIFICATION_PROMPT.format(query=query)},
+            ],
+            temperature=0.0,
+            max_tokens=20,
+        )
+    except Exception as e:
+        log.warning(f"SmartRouter: LLM classification failed: {e}")
+        return "tematica"
+
+    raw = (resp.choices[0].message.content or "").strip().lower()
+    valid_types = {"exacta", "tematica", "comparacion", "chat", "fuera-de-contexto"}
+    for t in valid_types:
+        if t in raw:
+            log.info(f"SmartRouter: LLM classified as '{t}'")
+            return t
+    log.warning(f"SmartRouter: unknown output '{raw}', defaulting to tematica")
+    return "tematica"
+
+
+class SmartQueryRequest(BaseModel):
+    query: str = Field(min_length=3, description="La pregunta del usuario")
+
+
+class SmartQueryResponse(BaseModel):
+    answer: str
+    mode_used: str
+    question_type: str
+    sources: list[str] = []
+    latency_ms: Optional[float] = None
+
+
 @app.post("/query", response_model=QueryResponse)
 async def query(req: QueryRequest):
     # Lazy load: try to load Qdrant on every query if index not ready
@@ -484,6 +621,38 @@ async def query(req: QueryRequest):
 @app.post("/chat")
 async def chat(req: ChatRequest):
     return await query(QueryRequest(query=req.message, mode="chat"))
+
+
+# ── /query-smart ───────────────────────────────────────────────────────────
+
+@app.post("/query-smart", response_model=SmartQueryResponse)
+async def smart_query(req: SmartQueryRequest):
+    start = time.time()
+
+    question_type = await classify_question(req.query)
+    mode = TYPE_TO_MODE.get(question_type, "simple")
+
+    if mode == "direct":
+        result = _direct_query(req.query)
+    elif mode == "simple":
+        result = _simple_query(req.query)
+    elif mode == "multi-query":
+        result = _multi_query(req.query)
+    elif mode == "agent":
+        result = _agent_query(req.query)
+    elif mode == "chat":
+        result = _chat_query(req.query)
+    else:
+        result = _simple_query(req.query)
+
+    elapsed = (time.time() - start) * 1000
+    return SmartQueryResponse(
+        answer=result.answer,
+        mode_used=mode,
+        question_type=question_type,
+        sources=result.sources,
+        latency_ms=round(elapsed, 1),
+    )
 
 
 # ── Main ───────────────────────────────────────────────────────────────────

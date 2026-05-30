@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: registry.arba.gov.ar/infraestructura/langchain
-  tag: "0.10"
+  tag: "0.8"
   pullPolicy: Always
 
 service:

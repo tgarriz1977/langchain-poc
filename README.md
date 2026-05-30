@@ -227,7 +227,69 @@ curl -X POST $BASE_URL/query \
 curl -X POST $BASE_URL/query \
   -H "Content-Type: application/json" \
   -d '{"query": "seguime hablando del tema", "mode": "chat"}'
+
+# Smart Query Router (clasificacion automatica)
+curl -X POST $BASE_URL/query-smart \
+  -H "Content-Type: application/json" \
+  -d '{"query": "¿cuántas OC superan el millón?"}'
 ```
+
+Respuesta:
+```json
+{
+  "answer": "Según los documentos...",
+  "mode_used": "multi-query",
+  "question_type": "tematica",
+  "latency_ms": 12450.3
+}
+```
+
+## Smart Query Router
+
+El endpoint `/query-smart` clasifica automáticamente la pregunta y elige
+el modo óptimo para responderla, integrado directamente en `server.py`
+(sin deployment separado).
+
+### Flujo
+
+```
+Pregunta del usuario
+        │
+        ▼
+┌───────────────────────────────┐
+│  1. Pre-clasificación         │  ~0ms (keywords)
+│     por keywords              │
+└──────┬────────────────────────┘
+       │ ¿hubo match?
+  sí ──┤──► tipo detectado
+  no ──┤
+       ▼
+┌───────────────────────────────┐
+│  2. Clasificación por LLM     │  ~200ms (Qwen-Flash, temp=0.0)
+│     (solo 15-20 tokens)       │
+└──────┬────────────────────────┘
+       │
+       ▼
+┌───────────────────────────────┐
+│  3. Ejecutar con modo óptimo  │
+└───────────────────────────────┘
+```
+
+### Mapeo tipo → modo
+
+| Tipo detectado | Modo usado | Ejemplo |
+|---------------|------------|---------|
+| exacta | simple | "¿Cuál es el monto de la OC 4041-25?" |
+| tematica | multi-query | "¿Qué servicios contrata ARBA?" |
+| comparacion | agent | "Compará las OC de Sicoli y Casal" |
+| chat | chat | "Seguime explicando" (retoma historial) |
+| fuera-de-contexto | direct | "¿Cuál es la capital de Francia?" (sin RAG)
+
+### Diferencia con LightRAG
+
+A diferencia del smart router de LightRAG (que es un deployment acompañante
+separado), el de LangChain está **embebido en el mismo server.py**. No
+necesita pod extra — el endpoint `/query-smart` corre en el mismo proceso.
 
 ## Build de imagen
 
