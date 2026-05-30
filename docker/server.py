@@ -20,7 +20,7 @@ import httpx
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from pydantic import BaseModel
 
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_openai import ChatOpenAI
 from langchain_qdrant import QdrantVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain.retrievers.multi_query import MultiQueryRetriever
@@ -62,12 +62,8 @@ LANGFUSE_HOST       = os.getenv("LANGFUSE_HOST", "")
 langfuse_handler = None
 if LANGFUSE_SECRET_KEY and LANGFUSE_PUBLIC_KEY and LANGFUSE_HOST:
     try:
-        from langfuse.callback import CallbackHandler
-        langfuse_handler = CallbackHandler(
-            secret_key=LANGFUSE_SECRET_KEY,
-            public_key=LANGFUSE_PUBLIC_KEY,
-            host=LANGFUSE_HOST,
-        )
+        from langfuse.langchain import CallbackHandler
+        langfuse_handler = CallbackHandler(public_key=LANGFUSE_PUBLIC_KEY)
         log.info("LangFuse tracing enabled — host: %s", LANGFUSE_HOST)
     except Exception as e:
         log.warning("LangFuse not available: %s", e)
@@ -77,7 +73,7 @@ else:
 # ── Globals (lazy init) ────────────────────────────────────────────────────
 
 llm: Optional[ChatOpenAI] = None
-embeddings: Optional[OpenAIEmbeddings] = None
+embeddings = None  # type: ignore
 vector_store: Optional[QdrantVectorStore] = None
 retriever: Optional[QdrantVectorStore.as_retriever.__class__] = None  # type: ignore
 chat_memory: Optional[ConversationBufferMemory] = None
@@ -99,11 +95,29 @@ def get_llm():
 def get_embeddings():
     global embeddings
     if embeddings is None:
-        embeddings = OpenAIEmbeddings(
-            model=EMBED_MODEL,
-            api_key="not-needed",
-            base_url=EMBED_API_BASE,
-        )
+        class VLLMEmbeddings:
+            """Custom embeddings using httpx directly for vLLM (bypasses langchain_openai bug)."""
+            def __init__(self, model, api_base):
+                self.model = model
+                self._api_base = api_base.rstrip("/") + "/v1/embeddings"
+
+            def embed_documents(self, texts):
+                return self._embed(texts)
+
+            def embed_query(self, text):
+                return self._embed([text])[0]
+
+            def _embed(self, texts):
+                resp = httpx.post(
+                    self._api_base,
+                    json={"input": texts, "model": self.model, "encoding_format": "float"},
+                    timeout=30,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                return [d["embedding"] for d in data["data"]]
+
+        embeddings = VLLMEmbeddings(model=EMBED_MODEL, api_base=EMBED_API_BASE)
     return embeddings
 
 
@@ -248,7 +262,8 @@ def create_agent_graph():
         last_msg = state["messages"][-1]
         for tc in last_msg.tool_calls:
             if tc["name"] == "retrieve_docs":
-                result = retrieval_tool.func(tc["args"]["query"])
+                arg = tc["args"].get("__arg1", tc["args"].get("q", tc["args"].get("query", "")))
+                result = retrieval_tool.func(arg)
                 from langchain_core.messages import ToolMessage
                 return {"messages": [ToolMessage(content=result, tool_call_id=tc["id"])]}
         return {"messages": []}
@@ -268,10 +283,8 @@ def create_agent_graph():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await check_docling()
-    try:
-        get_vector_store()
-    except Exception:
-        log.warning("No existing Qdrant collection found; run /reindex first")
+    # Don't block startup on Qdrant — it will lazy-load on first query
+    log.info("Qdrant index will be loaded on first query (lazy init)")
     yield
 
 

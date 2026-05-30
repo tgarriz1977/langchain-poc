@@ -11,8 +11,8 @@ RUN pip install --no-cache-dir \
     uvicorn \
     python-multipart \
     httpx \
-    qdrant-client \
-    langfuse>=2.0
+    "qdrant-client>=1.16,<1.18" \
+    "langfuse>=2.0"
 
 COPY server.py /app/server.py
 WORKDIR /app
