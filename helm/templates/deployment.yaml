@@ -6,6 +6,8 @@ metadata:
     {{- include "langchain-poc.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate   # PVC RWO: no puede haber 2 pods montando el volumen a la vez (EXP-002 / fix migración 4B)
   selector:
     matchLabels:
       {{- include "langchain-poc.selectorLabels" . | nindent 6 }}
@@ -43,6 +45,14 @@ spec:
               value: {{ .Values.embed.api_base }}
             - name: EMBED_DIM
               value: "{{ .Values.embed.dim }}"
+            - name: EMBED_BATCH
+              value: "{{ .Values.embed.batch }}"
+            - name: EMBED_TIMEOUT
+              value: "{{ .Values.embed.timeout }}"
+            - name: CHUNK_SIZE
+              value: "{{ .Values.chunking.size }}"
+            - name: CHUNK_OVERLAP
+              value: "{{ .Values.chunking.overlap }}"
             - name: QDRANT_URL
               value: {{ .Values.qdrant.url }}
             - name: QDRANT_COLLECTION
