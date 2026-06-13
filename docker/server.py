@@ -12,6 +12,7 @@ Smart Query Router:
 """
 
 import os
+import re
 import json
 import time
 import tempfile
@@ -34,6 +35,7 @@ from langchain.memory import ConversationBufferMemory
 from langchain.chains import ConversationalRetrievalChain
 from langchain.tools import Tool
 from langgraph.graph import StateGraph, END, START
+from langchain_core.messages import ToolMessage
 from typing_extensions import TypedDict, Annotated, Sequence
 from langgraph.graph.message import add_messages
 
@@ -46,11 +48,20 @@ LLM_API_BASE   = os.getenv("LLM_API_BASE", "https://apillm.test.arba.gov.ar")
 EMBED_MODEL    = os.getenv("EMBED_MODEL", "Qwen/Qwen3-Embedding-0.6B")
 EMBED_API_BASE = os.getenv("EMBED_API_BASE", "http://qwen-embedding-svc.vllm:8000")
 EMBED_DIM      = int(os.getenv("EMBED_DIM", "1024"))
+EMBED_BATCH    = int(os.getenv("EMBED_BATCH", "32"))
+EMBED_TIMEOUT  = int(os.getenv("EMBED_TIMEOUT", "120"))
 
 QDRANT_URL     = os.getenv("QDRANT_URL", "http://qdrant-service.rag-system:6333")
 QDRANT_COLL    = os.getenv("QDRANT_COLLECTION", "langchain-poc")
 
 DOCLING_URL    = os.getenv("DOCLING_ENDPOINT", "http://docling.rag-system:5001")
+
+# Chunking defaults (overridable per-request via /reindex body — Task 4.2)
+CHUNK_SIZE     = int(os.getenv("CHUNK_SIZE", "1000"))
+CHUNK_OVERLAP  = int(os.getenv("CHUNK_OVERLAP", "200"))
+
+# art-0157.md -> "157"; art-0184-bis.md -> "184-bis" (Task 4.2 metadata articulo)
+RE_ARTICULO_FN = re.compile(r"^art-0*(\d+(?:-[a-z]+)*)\.md$", re.I)
 
 DATA_DIR       = Path("/app/data")
 INPUTS_DIR     = DATA_DIR / "inputs"
@@ -117,14 +128,18 @@ def get_embeddings():
                 return self._embed([text])[0]
 
             def _embed(self, texts):
-                resp = httpx.post(
-                    self._api_base,
-                    json={"input": texts, "model": self.model, "encoding_format": "float"},
-                    timeout=30,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                return [d["embedding"] for d in data["data"]]
+                """Batchea para no saturar al 4B compartido (50-100s/req bajo contención)."""
+                out = []
+                for i in range(0, len(texts), EMBED_BATCH):
+                    batch = texts[i:i + EMBED_BATCH]
+                    resp = httpx.post(
+                        self._api_base,
+                        json={"input": batch, "model": self.model, "encoding_format": "float"},
+                        timeout=EMBED_TIMEOUT,
+                    )
+                    resp.raise_for_status()
+                    out.extend(d["embedding"] for d in resp.json()["data"])
+                return out
 
         embeddings = VLLMEmbeddings(model=EMBED_MODEL, api_base=EMBED_API_BASE)
     return embeddings
@@ -197,9 +212,17 @@ async def convert_via_docling(file_path: Path) -> Optional[str]:
 
 # ── Ingestion ──────────────────────────────────────────────────────────────
 
-def index_documents():
-    """Rebuild the Qdrant vector store from all files in INPUTS_DIR."""
+def index_documents(chunk_size: int = None, chunk_overlap: int = None):
+    """Rebuild the Qdrant vector store from all files in INPUTS_DIR.
+
+    chunk_size/chunk_overlap override the CHUNK_SIZE/CHUNK_OVERLAP env defaults
+    per-request (Task 4.2). Each chunk carries `source` (filename) and, when the
+    filename matches RE_ARTICULO_FN, an `articulo` metadata key.
+    """
     global vector_store
+
+    cs = chunk_size or CHUNK_SIZE
+    co = chunk_overlap or CHUNK_OVERLAP
 
     texts = []
     metadatas = []
@@ -209,15 +232,19 @@ def index_documents():
         content = fpath.read_text(encoding="utf-8", errors="replace")
         if content.strip():
             texts.append(content)
-            metadatas.append({"source": fpath.name})
+            meta = {"source": fpath.name}
+            m = RE_ARTICULO_FN.match(fpath.name)
+            if m:
+                meta["articulo"] = m.group(1)
+            metadatas.append(meta)
 
     if not texts:
         log.warning("No documents to index")
         return
 
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=200,
+        chunk_size=cs,
+        chunk_overlap=co,
         separators=["\n\n", "\n", ".", " ", ""],
     )
     chunks = splitter.create_documents(texts, metadatas=metadatas)
@@ -325,10 +352,29 @@ class QueryResponse(BaseModel):
     answer: str
     mode: str
     sources: list[str] = []
+    contexts: list[str] = []
 
 
 class ChatRequest(BaseModel):
     message: str
+
+
+# ── /retrieve contract (ADR-003) ─────────────────────────────────────────────
+
+class RetrieveRequest(BaseModel):
+    query: str
+    k: int = 5
+
+
+class RetrieveChunk(BaseModel):
+    text: str
+    articulo: Optional[str] = None
+    source: str = ""
+    score: float = 0.0
+
+
+class RetrieveResponse(BaseModel):
+    chunks: list[RetrieveChunk]
 
 
 # ── /health ────────────────────────────────────────────────────────────────
@@ -391,11 +437,27 @@ async def list_inputs():
     return {"files": files}
 
 
+@app.delete("/inputs")
+def clear_inputs():
+    """Wipe all input files (used by the sweep to switch between variants)."""
+    n = 0
+    for p in INPUTS_DIR.iterdir():
+        if p.is_file():
+            p.unlink()
+            n += 1
+    return {"status": "ok", "deleted": n}
+
+
 # ── /reindex ───────────────────────────────────────────────────────────────
 
+class ReindexRequest(BaseModel):
+    chunk_size: Optional[int] = None
+    chunk_overlap: Optional[int] = None
+
+
 @app.post("/reindex")
-async def reindex():
-    index_documents()
+async def reindex(req: ReindexRequest = ReindexRequest()):
+    index_documents(chunk_size=req.chunk_size, chunk_overlap=req.chunk_overlap)
     return {"status": "ok", "message": f"Index rebuilt in Qdrant collection '{QDRANT_COLL}'"}
 
 
@@ -430,6 +492,7 @@ Answer (in Spanish):"""
         answer=answer.content,
         mode="simple",
         sources=sources,
+        contexts=[d.page_content for d in docs],
     )
 
 
@@ -456,6 +519,7 @@ Answer (in Spanish):"""
         answer=answer.content,
         mode="multi-query",
         sources=sources,
+        contexts=[d.page_content for d in docs],
     )
 
 
@@ -468,6 +532,7 @@ def _agent_query(query: str) -> QueryResponse:
         answer=last_msg.content,
         mode="agent",
         sources=result.get("sources", []),
+        contexts=[m.content for m in result["messages"] if isinstance(m, ToolMessage)],
     )
 
 
@@ -488,6 +553,7 @@ def _chat_query(query: str) -> QueryResponse:
         answer=result["answer"],
         mode="chat",
         sources=sources,
+        contexts=[d.page_content for d in docs],
     )
 
 
@@ -646,6 +712,24 @@ async def query(req: QueryRequest):
         return _chat_query(req.query)
     else:
         raise HTTPException(400, f"Unknown mode: {mode}. Use: simple, multi-query, agent, chat")
+
+
+# ── /retrieve (ADR-003) ──────────────────────────────────────────────────────
+
+@app.post("/retrieve", response_model=RetrieveResponse)
+def retrieve(req: RetrieveRequest):
+    """Contrato retrieval-only para Apremia (ADR-003): chunks crudos + metadata, sin LLM."""
+    vs = get_vector_store()   # mismo accessor lazy que usa get_retriever()
+    hits = vs.similarity_search_with_score(req.query, k=req.k)
+    return RetrieveResponse(chunks=[
+        RetrieveChunk(
+            text=doc.page_content,
+            articulo=doc.metadata.get("articulo"),
+            source=doc.metadata.get("source", ""),
+            score=float(score),
+        )
+        for doc, score in hits
+    ])
 
 
 # ── /chat alias ────────────────────────────────────────────────────────────
