@@ -22,6 +22,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
 
@@ -201,12 +202,14 @@ def index_documents():
     global vector_store
 
     texts = []
+    metadatas = []
     for fpath in INPUTS_DIR.iterdir():
         if not fpath.is_file():
             continue
         content = fpath.read_text(encoding="utf-8", errors="replace")
         if content.strip():
             texts.append(content)
+            metadatas.append({"source": fpath.name})
 
     if not texts:
         log.warning("No documents to index")
@@ -217,7 +220,7 @@ def index_documents():
         chunk_overlap=200,
         separators=["\n\n", "\n", ".", " ", ""],
     )
-    chunks = splitter.create_documents(texts)
+    chunks = splitter.create_documents(texts, metadatas=metadatas)
 
     emb = get_embeddings()
     try:
@@ -240,8 +243,13 @@ def index_documents():
 
 # ── LangGraph Agent ────────────────────────────────────────────────────────
 
+def _merge_sources(left: list[str], right: list[str]) -> list[str]:
+    return list(set((left or []) + (right or [])))
+
+
 class AgentState(TypedDict):
     messages: Annotated[Sequence, add_messages]
+    sources: Annotated[list[str], _merge_sources]
 
 
 def create_agent_graph():
@@ -268,12 +276,21 @@ def create_agent_graph():
 
     def call_tool(state: AgentState):
         last_msg = state["messages"][-1]
+        sources = list(state.get("sources", []))
         for tc in last_msg.tool_calls:
             if tc["name"] == "retrieve_docs":
                 arg = tc["args"].get("__arg1", tc["args"].get("q", tc["args"].get("query", "")))
-                result = retrieval_tool.func(arg)
+                docs = get_retriever().invoke(arg)
+                for d in docs:
+                    src = d.metadata.get("source")
+                    if src and src not in sources:
+                        sources.append(src)
+                result = "\n\n".join(d.page_content for d in docs)
                 from langchain_core.messages import ToolMessage
-                return {"messages": [ToolMessage(content=result, tool_call_id=tc["id"])]}
+                return {
+                    "messages": [ToolMessage(content=result, tool_call_id=tc["id"])],
+                    "sources": sources
+                }
         return {"messages": []}
 
     builder = StateGraph(AgentState)
@@ -384,6 +401,16 @@ async def reindex():
 
 # ── /query ─────────────────────────────────────────────────────────────────
 
+def _deduplicate_sources(sources: list[str]) -> list[str]:
+    seen = set()
+    deduped = []
+    for s in sources:
+        if s and s not in seen:
+            seen.add(s)
+            deduped.append(s)
+    return deduped
+
+
 def _simple_query(query: str) -> QueryResponse:
     ret = get_retriever()
     docs = ret.invoke(query)
@@ -398,10 +425,11 @@ Question: {query}
 Answer (in Spanish):"""
     _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
     answer = get_llm().invoke(prompt, config=_lf_config)
+    sources = _deduplicate_sources([d.metadata.get("source", "") for d in docs if d.metadata.get("source")])
     return QueryResponse(
         answer=answer.content,
         mode="simple",
-        sources=[d.metadata.get("source", "") for d in docs if d.metadata.get("source")],
+        sources=sources,
     )
 
 
@@ -423,22 +451,23 @@ Question: {query}
 
 Answer (in Spanish):"""
     answer = get_llm().invoke(prompt, config=_lf_config)
+    sources = _deduplicate_sources([d.metadata.get("source", "") for d in docs if d.metadata.get("source")])
     return QueryResponse(
         answer=answer.content,
         mode="multi-query",
-        sources=[d.metadata.get("source", "") for d in docs if d.metadata.get("source")],
+        sources=sources,
     )
 
 
 def _agent_query(query: str) -> QueryResponse:
     graph = create_agent_graph()
     _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
-    result = graph.invoke({"messages": [("human", query)]}, config=_lf_config)
+    result = graph.invoke({"messages": [("human", query)], "sources": []}, config=_lf_config)
     last_msg = result["messages"][-1]
     return QueryResponse(
         answer=last_msg.content,
         mode="agent",
-        sources=[],
+        sources=result.get("sources", []),
     )
 
 
@@ -449,13 +478,16 @@ def _chat_query(query: str) -> QueryResponse:
         retriever=get_retriever(k=5),
         memory=mem,
         verbose=False,
+        return_source_documents=True,
     )
     _lf_config = {'callbacks': [langfuse_handler]} if langfuse_handler else {}
     result = qa.invoke({"question": query}, config=_lf_config)
+    docs = result.get("source_documents", [])
+    sources = _deduplicate_sources([d.metadata.get("source", "") for d in docs if d.metadata.get("source")])
     return QueryResponse(
         answer=result["answer"],
         mode="chat",
-        sources=[],
+        sources=sources,
     )
 
 
@@ -621,6 +653,209 @@ async def query(req: QueryRequest):
 @app.post("/chat")
 async def chat(req: ChatRequest):
     return await query(QueryRequest(query=req.message, mode="chat"))
+
+
+# ── OpenAI Compatibility Wrapper ───────────────────────────────────────────
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str = "langchain-poc:agent"
+    messages: list[ChatMessage]
+    temperature: float = 0.0
+    max_tokens: int = 2048
+    stream: bool = False
+
+
+async def stream_response(query: str, mode: str, model_name: str):
+    import asyncio
+    import uuid
+    from fastapi.concurrency import run_in_threadpool
+
+    if mode == "smart":
+        question_type = await classify_question(query)
+        target_mode = TYPE_TO_MODE.get(question_type, "simple")
+        log.info("OpenAI-smart: classified as '%s', using mode '%s'", question_type, target_mode)
+        if target_mode == "direct":
+            result = await run_in_threadpool(_direct_query, query)
+        elif target_mode == "simple":
+            result = await run_in_threadpool(_simple_query, query)
+        elif target_mode == "multi-query":
+            result = await run_in_threadpool(_multi_query, query)
+        elif target_mode == "agent":
+            result = await run_in_threadpool(_agent_query, query)
+        elif target_mode == "chat":
+            result = await run_in_threadpool(_chat_query, query)
+        else:
+            result = await run_in_threadpool(_simple_query, query)
+    else:
+        query_func = {
+            "simple": _simple_query,
+            "multi-query": _multi_query,
+            "agent": _agent_query,
+            "chat": _chat_query,
+            "direct": _direct_query,
+        }.get(mode, _simple_query)
+        result = await run_in_threadpool(query_func, query)
+
+    answer = result.answer
+    if result.sources:
+        deduped = _deduplicate_sources(result.sources)
+        if deduped:
+            answer += "\n\n**Fuentes:**\n" + "\n".join(f"- {s}" for s in deduped)
+
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    created_time = int(time.time())
+
+    # First chunk with role
+    first_chunk = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": created_time,
+        "model": model_name,
+        "choices": [{
+            "index": 0,
+            "delta": {"role": "assistant", "content": ""},
+            "finish_reason": None
+        }]
+    }
+    yield f"data: {json.dumps(first_chunk)}\n\n"
+    await asyncio.sleep(0.01)
+
+    # Stream the content in chunks of 12 chars
+    chunk_size = 12
+    for i in range(0, len(answer), chunk_size):
+        chunk_text = answer[i:i+chunk_size]
+        chunk = {
+            "id": chunk_id,
+            "object": "chat.completion.chunk",
+            "created": created_time,
+            "model": model_name,
+            "choices": [{
+                "index": 0,
+                "delta": {"content": chunk_text},
+                "finish_reason": None
+            }]
+        }
+        yield f"data: {json.dumps(chunk)}\n\n"
+        await asyncio.sleep(0.005)
+
+    # Final chunk
+    final_chunk = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": created_time,
+        "model": model_name,
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "stop"
+        }]
+    }
+    yield f"data: {json.dumps(final_chunk)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+@app.post("/v1/chat/completions")
+async def v1_chat_completions(req: ChatCompletionRequest):
+    # Lazy load vector store
+    if not app_state["index_loaded"]:
+        try:
+            get_vector_store()
+        except Exception:
+            pass
+
+    # Extract mode from model name
+    mode_map = {
+        "langchain-poc:simple": "simple",
+        "langchain-poc:multi-query": "multi-query",
+        "langchain-poc:agent": "agent",
+        "langchain-poc:chat": "chat",
+        "langchain-poc:smart": "smart",
+    }
+    mode = mode_map.get(req.model, "agent")
+
+    # Extract query from last user message
+    query_text = ""
+    for msg in reversed(req.messages):
+        if msg.role == "user":
+            query_text = msg.content
+            break
+
+    if not query_text:
+        raise HTTPException(400, "No user message found")
+
+    if req.stream:
+        return StreamingResponse(
+            stream_response(query_text, mode, req.model),
+            media_type="text/event-stream",
+        )
+
+    # Non-streaming implementation
+    import uuid
+    from fastapi.concurrency import run_in_threadpool
+
+    if mode == "smart":
+        question_type = await classify_question(query_text)
+        target_mode = TYPE_TO_MODE.get(question_type, "simple")
+        log.info("OpenAI-smart: classified as '%s', using mode '%s'", question_type, target_mode)
+        if target_mode == "direct":
+            result = await run_in_threadpool(_direct_query, query_text)
+        elif target_mode == "simple":
+            result = await run_in_threadpool(_simple_query, query_text)
+        elif target_mode == "multi-query":
+            result = await run_in_threadpool(_multi_query, query_text)
+        elif target_mode == "agent":
+            result = await run_in_threadpool(_agent_query, query_text)
+        elif target_mode == "chat":
+            result = await run_in_threadpool(_chat_query, query_text)
+        else:
+            result = await run_in_threadpool(_simple_query, query_text)
+    else:
+        query_func = {
+            "simple": _simple_query,
+            "multi-query": _multi_query,
+            "agent": _agent_query,
+            "chat": _chat_query,
+            "direct": _direct_query,
+        }.get(mode, _simple_query)
+        result = await run_in_threadpool(query_func, query_text)
+
+    answer = result.answer
+    if result.sources:
+        deduped = _deduplicate_sources(result.sources)
+        if deduped:
+            answer += "\n\n**Fuentes:**\n" + "\n".join(f"- {s}" for s in deduped)
+
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": req.model,
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": answer},
+            "finish_reason": "stop",
+        }],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+
+
+@app.get("/v1/models")
+async def v1_models():
+    return {
+        "object": "list",
+        "data": [
+            {"id": "langchain-poc:simple", "object": "model", "created": int(time.time()), "owned_by": "langchain-poc"},
+            {"id": "langchain-poc:multi-query", "object": "model", "created": int(time.time()), "owned_by": "langchain-poc"},
+            {"id": "langchain-poc:agent", "object": "model", "created": int(time.time()), "owned_by": "langchain-poc"},
+            {"id": "langchain-poc:chat", "object": "model", "created": int(time.time()), "owned_by": "langchain-poc"},
+            {"id": "langchain-poc:smart", "object": "model", "created": int(time.time()), "owned_by": "langchain-poc"},
+        ]
+    }
 
 
 # ── /query-smart ───────────────────────────────────────────────────────────
