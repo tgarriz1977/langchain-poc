@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 FIXTURES = Path(__file__).parent / "fixtures" / "inputs"
@@ -10,3 +11,22 @@ def test_fixtures_presentes():
         "art-0184-bis.md", "art-0184-quinques.md", "art-0206.md",
         "art-0227-octies.md", "art-0227-quinquies.md",
     ]
+
+
+from articulo_lookup import canonicalizar_numero
+
+
+@pytest.mark.parametrize("entrada,esperado", [
+    ("157", "157"),
+    ("art. 157", "157"),
+    ("ARTÍCULO 157", "157"),
+    ("  157  ", "157"),
+    ("184 bis", "184-bis"),
+    ("184bis", "184-bis"),
+    ("184-bis", "184-bis"),
+    ("184 quinques", "184-quinquies"),   # grafía de la fuente -> canónica
+    ("184 quinqués", "184-quinquies"),   # grafía acentuada (como en el header)
+    ("184 quinquies", "184-quinquies"),  # grafía correcta del usuario
+])
+def test_canonicalizar_numero(entrada, esperado):
+    assert canonicalizar_numero(entrada) == esperado
