@@ -26,6 +26,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
+from articulo_lookup import build_index, canonicalizar_numero, load_articulo, resolve
 
 from langchain_openai import ChatOpenAI
 from langchain_qdrant import QdrantVectorStore
@@ -375,6 +376,26 @@ class RetrieveChunk(BaseModel):
 
 class RetrieveResponse(BaseModel):
     chunks: list[RetrieveChunk]
+
+
+class ArticuloResponse(BaseModel):
+    articulo: str
+    libro: Optional[str] = None
+    titulo: Optional[str] = None
+    capitulo: Optional[str] = None
+    texto: str
+    texto_segun: list[str] = []
+    derogado: bool = False
+    source: str
+
+
+class ArticulosRequest(BaseModel):
+    numeros: list[str]
+
+
+class ArticulosResponse(BaseModel):
+    encontrados: list[ArticuloResponse]
+    faltantes: list[str]
 
 
 # ── /health ────────────────────────────────────────────────────────────────
@@ -730,6 +751,36 @@ def retrieve(req: RetrieveRequest):
         )
         for doc, score in hits
     ])
+
+
+# ── /articulo[s] — lookup exacto (Fase 2, ADR-004) ───────────────────────────
+
+MAX_BATCH_ARTICULOS = 200
+
+
+@app.get("/articulo/{numero}", response_model=ArticuloResponse)
+def get_articulo(numero: str):
+    """Lookup determinístico por nº de artículo del CF (lee art-NNNN.md, sin embedding/Qdrant)."""
+    art = resolve(numero, INPUTS_DIR)
+    if art is None:
+        raise HTTPException(404, f"Artículo no encontrado: {numero}")
+    return ArticuloResponse(**art)
+
+
+@app.post("/articulos", response_model=ArticulosResponse)
+def post_articulos(req: ArticulosRequest):
+    """Batch de /articulo: dedup CANÓNICO + cap, devuelve encontrados + faltantes (clave canónica)."""
+    idx = build_index(INPUTS_DIR)
+    # dedup por clave canónica (no cruda): "157"/"art. 157"/"157 " -> un solo encontrado. Cap DESPUÉS del dedup.
+    claves = list(dict.fromkeys(canonicalizar_numero(n) for n in req.numeros))[:MAX_BATCH_ARTICULOS]
+    encontrados, faltantes = [], []
+    for k in claves:
+        path = idx.get(k)
+        if path is None:
+            faltantes.append(k)
+        else:
+            encontrados.append(ArticuloResponse(**load_articulo(k, path)))
+    return ArticulosResponse(encontrados=encontrados, faltantes=faltantes)
 
 
 # ── /chat alias ────────────────────────────────────────────────────────────
