@@ -36,3 +36,8 @@ def build_index(inputs_dir: Path) -> dict[str, Path]:
         if m:
             idx[canonicalizar_numero(m.group(1))] = p
     return idx
+
+
+def formatear_cita(numero_canonico: str) -> str:
+    """'157'->'art. 157 CF'; '184-bis'->'art. 184 bis CF'. NO devolver el slug crudo como cita."""
+    return "art. " + numero_canonico.replace("-", " ") + " CF"

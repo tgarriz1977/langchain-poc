@@ -39,3 +39,14 @@ def test_build_index_mapea_y_absorbe_grafia():
     assert set(idx) == {"104", "157", "177", "179", "184-bis", "184-quinquies", "206", "227-octies", "227-quinquies"}
     # el archivo 'quinques' queda accesible por la grafía canónica 'quinquies'
     assert idx["184-quinquies"].name == "art-0184-quinques.md"
+
+
+from articulo_lookup import formatear_cita
+
+@pytest.mark.parametrize("canon,cita", [
+    ("157", "art. 157 CF"),
+    ("184-bis", "art. 184 bis CF"),
+    ("184-quinquies", "art. 184 quinquies CF"),
+])
+def test_formatear_cita(canon, cita):
+    assert formatear_cita(canon) == cita
