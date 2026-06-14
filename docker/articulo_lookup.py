@@ -43,6 +43,32 @@ def formatear_cita(numero_canonico: str) -> str:
     return "art. " + numero_canonico.replace("-", " ") + " CF"
 
 
+# Marcador modificatorio entre paréntesis: "(... por|según L.. <4-5 dígitos> ...)".
+# \b evita que "segundo" matchee como "según"; L[a-zíé]* tolera "Ley"/"Ly" (typos de la fuente).
+RE_MARCADOR = re.compile(
+    r"\(([^)]*?(?:\bpor\b|\bseg[úu]n\b)\s+L[a-zíé]*\s*N?°?\s*\d{4,5}[^)]*?)\)", re.I
+)
+# Derogación de ARTÍCULO COMPLETO: "derogad" al inicio del paréntesis (opcionalmente tras "artículo ").
+# NO matchea "(Inciso ... DEROGADO ...)" ni "(Último párrafo DEROGADO ...)" → derogación PARCIAL = el
+# artículo sigue VIGENTE. Cubre art-0206 "(DEROGADO POR ART. 110 DE LA LEY ...)" que RE_MARCADOR no toma
+# (la "LEY" no va tras por/según).
+RE_DEROGADO_COMPLETO = re.compile(r"\(\s*(?:art[íi]culo\s+)?derogad", re.I)
+
+
+def extraer_marcadores(texto: str) -> tuple[list[str], bool]:
+    """(texto_segun deduplicado preservando orden, derogado). `derogado` = el ARTÍCULO ENTERO está derogado;
+    una derogación de inciso/párrafo NO lo marca (el artículo sigue vigente)."""
+    derogado = bool(RE_DEROGADO_COMPLETO.search(texto))
+    texto_segun: list[str] = []
+    for inner in RE_MARCADOR.findall(texto):
+        inner = re.sub(r"\s+", " ", inner).strip()
+        if re.search(r"derogad", inner, re.I):
+            continue   # las derogaciones (parciales o completas) no son texto_segun
+        if inner not in texto_segun:
+            texto_segun.append(inner)
+    return texto_segun, derogado
+
+
 def parse_header(linea: str) -> dict:
     """Header H3 -> {libro, titulo, capitulo|None}. libro incluye la parte (convención cf_pba).
     Tres separadores: em/en-dash (nº | resto), ' - ' (libro - parte, queda dentro de libro),

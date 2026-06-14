@@ -65,3 +65,40 @@ def test_parse_header_con_capitulo_y_cola_modificatoria():
     assert parse_header(h) == {
         "libro": "LIBRO SEGUNDO - PARTE ESPECIAL", "titulo": "TÍTULO II", "capitulo": "CAPÍTULO I",
     }
+
+
+from articulo_lookup import extraer_marcadores
+
+def test_marcadores_art157_un_parrafo():
+    texto = (FIXTURES / "art-0157.md").read_text(encoding="utf-8")
+    assert extraer_marcadores(texto) == (["Párrafo sustituido por Ley 14333"], False)
+
+def test_marcadores_art104_multiples_dedup_y_recencia():
+    texto = (FIXTURES / "art-0104.md").read_text(encoding="utf-8")
+    segun, derogado = extraer_marcadores(texto)
+    assert segun == [
+        "Texto según Ley 14394",                         # header + cuerpo -> dedup a 1
+        "Incorporado como segundo párrafo por Ley 14553",
+        "Párrafo según Ley 15558",                       # más reciente: NO se dropea
+    ]
+    assert derogado is False
+
+def test_marcadores_art179_derogado_completo():
+    texto = (FIXTURES / "art-0179.md").read_text(encoding="utf-8")
+    segun, derogado = extraer_marcadores(texto)
+    assert derogado is True       # "(Artículo DEROGADO por Ley 14357)" = artículo completo
+    assert segun == []            # el marcador DEROGADO no es texto_segun
+
+def test_marcadores_art206_derogado_sin_por_segun():
+    # "(DEROGADO POR ART. 110 DE LA LEY 15079)": RE_MARCADOR NO lo toma (LEY no va tras por/según),
+    # pero es derogado-COMPLETO → derogado=True por RE_DEROGADO_COMPLETO.
+    texto = (FIXTURES / "art-0206.md").read_text(encoding="utf-8")
+    _, derogado = extraer_marcadores(texto)
+    assert derogado is True
+
+def test_marcadores_art177_parcial_sigue_vigente():
+    # art-0177: tiene incisos derogados pero el ARTÍCULO está VIGENTE → derogado=False, con texto_segun activos.
+    texto = (FIXTURES / "art-0177.md").read_text(encoding="utf-8")
+    segun, derogado = extraer_marcadores(texto)
+    assert derogado is False
+    assert len(segun) >= 1
