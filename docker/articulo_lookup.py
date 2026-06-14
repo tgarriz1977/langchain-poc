@@ -41,3 +41,20 @@ def build_index(inputs_dir: Path) -> dict[str, Path]:
 def formatear_cita(numero_canonico: str) -> str:
     """'157'->'art. 157 CF'; '184-bis'->'art. 184 bis CF'. NO devolver el slug crudo como cita."""
     return "art. " + numero_canonico.replace("-", " ") + " CF"
+
+
+def parse_header(linea: str) -> dict:
+    """Header H3 -> {libro, titulo, capitulo|None}. libro incluye la parte (convención cf_pba).
+    Tres separadores: em/en-dash (nº | resto), ' - ' (libro - parte, queda dentro de libro),
+    middot '·' (libro | titulo | capitulo). Recorta la cola modificatoria '(...)' antes de splitear."""
+    vacio = {"libro": None, "titulo": None, "capitulo": None}
+    partes = re.split(r"\s+[—–]\s+", linea.strip().lstrip("#").strip(), maxsplit=1)
+    if len(partes) != 2:
+        return vacio
+    resto = re.sub(r"\s*\([^)]*\)\s*$", "", partes[1]).strip()   # recorta cola (...)
+    segs = [s.strip() for s in resto.split("·")]
+    return {
+        "libro": segs[0] if len(segs) > 0 and segs[0] else None,
+        "titulo": segs[1] if len(segs) > 1 else None,
+        "capitulo": segs[2] if len(segs) > 2 else None,
+    }

@@ -50,3 +50,18 @@ from articulo_lookup import formatear_cita
 ])
 def test_formatear_cita(canon, cita):
     assert formatear_cita(canon) == cita
+
+
+from articulo_lookup import parse_header
+
+def test_parse_header_sin_capitulo():
+    h = "### ARTÍCULO 157. — LIBRO PRIMERO - PARTE GENERAL · TÍTULO XIV"
+    assert parse_header(h) == {
+        "libro": "LIBRO PRIMERO - PARTE GENERAL", "titulo": "TÍTULO XIV", "capitulo": None,
+    }
+
+def test_parse_header_con_capitulo_y_cola_modificatoria():
+    h = "### ARTÍCULO 184 bis. — LIBRO SEGUNDO - PARTE ESPECIAL · TÍTULO II · CAPÍTULO I (Texto según Ley 15558)"
+    assert parse_header(h) == {
+        "libro": "LIBRO SEGUNDO - PARTE ESPECIAL", "titulo": "TÍTULO II", "capitulo": "CAPÍTULO I",
+    }
