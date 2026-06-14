@@ -84,3 +84,29 @@ def parse_header(linea: str) -> dict:
         "titulo": segs[1] if len(segs) > 1 else None,
         "capitulo": segs[2] if len(segs) > 2 else None,
     }
+
+
+def load_articulo(numero_canonico: str, path: Path) -> dict:
+    contenido = path.read_text(encoding="utf-8")
+    lineas = contenido.splitlines()
+    header = lineas[0] if lineas else ""
+    cuerpo = "\n".join(lineas[1:]).strip()
+    meta = parse_header(header)
+    texto_segun, derogado = extraer_marcadores(contenido)   # header + cuerpo
+    return {
+        "articulo": formatear_cita(numero_canonico),
+        "libro": meta["libro"],
+        "titulo": meta["titulo"],
+        "capitulo": meta["capitulo"],
+        "texto": cuerpo,
+        "texto_segun": texto_segun,
+        "derogado": derogado,
+        "source": path.name,
+    }
+
+
+def resolve(raw: str, inputs_dir: Path) -> dict | None:
+    """nº crudo -> dict del artículo, o None si no existe."""
+    key = canonicalizar_numero(raw)
+    path = build_index(inputs_dir).get(key)
+    return load_articulo(key, path) if path is not None else None

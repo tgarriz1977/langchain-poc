@@ -102,3 +102,31 @@ def test_marcadores_art177_parcial_sigue_vigente():
     segun, derogado = extraer_marcadores(texto)
     assert derogado is False
     assert len(segun) >= 1
+
+
+from articulo_lookup import resolve
+
+def test_resolve_157_completo():
+    art = resolve("157", FIXTURES)
+    assert art["articulo"] == "art. 157 CF"
+    assert art["libro"] == "LIBRO PRIMERO - PARTE GENERAL"
+    assert art["titulo"] == "TÍTULO XIV"
+    assert art["capitulo"] is None
+    assert art["texto"].startswith("(Párrafo sustituido por Ley 14333)")  # NBSP (U+00A0) tras ')' en el cuerpo
+    assert art["texto_segun"] == ["Párrafo sustituido por Ley 14333"]
+    assert art["derogado"] is False
+    assert art["source"] == "art-0157.md"
+
+def test_resolve_alias_grafia():
+    art = resolve("184 quinquies", FIXTURES)   # grafía correcta del usuario
+    assert art["source"] == "art-0184-quinques.md"
+    assert art["articulo"] == "art. 184 quinquies CF"
+
+def test_resolve_ordinal_alto():
+    assert resolve("227 octies", FIXTURES)["source"] == "art-0227-octies.md"
+
+def test_resolve_derogado():
+    assert resolve("179", FIXTURES)["derogado"] is True
+
+def test_resolve_inexistente():
+    assert resolve("9999", FIXTURES) is None
