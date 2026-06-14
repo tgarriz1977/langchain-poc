@@ -390,7 +390,7 @@ class ArticuloResponse(BaseModel):
 
 
 class ArticulosRequest(BaseModel):
-    numeros: list[str]
+    numeros: list[str] = Field(..., max_length=1000)  # cota dura del body (> el cap post-dedup de 200)
 
 
 class ArticulosResponse(BaseModel):
