@@ -22,3 +22,17 @@ def canonicalizar_numero(raw: str) -> str:
     s = re.sub(r"-+", "-", s).strip("-")
     partes = [ORDINAL_ALIAS.get(p, p) for p in s.split("-")]
     return "-".join(partes)
+
+
+# art-0157.md -> "157"; art-0184-bis.md -> "184-bis"; art-0184-quinques.md -> "184-quinques"
+RE_ARTICULO_FN = re.compile(r"^art-0*(\d+(?:-[a-z]+)*)\.md$", re.I)
+
+
+def build_index(inputs_dir: Path) -> dict[str, Path]:
+    """glob art-*.md -> {numero_canonico: path}. Construido una vez por request."""
+    idx: dict[str, Path] = {}
+    for p in sorted(inputs_dir.glob("art-*.md")):
+        m = RE_ARTICULO_FN.match(p.name)
+        if m:
+            idx[canonicalizar_numero(m.group(1))] = p
+    return idx

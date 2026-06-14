@@ -30,3 +30,12 @@ from articulo_lookup import canonicalizar_numero
 ])
 def test_canonicalizar_numero(entrada, esperado):
     assert canonicalizar_numero(entrada) == esperado
+
+
+from articulo_lookup import build_index
+
+def test_build_index_mapea_y_absorbe_grafia():
+    idx = build_index(FIXTURES)
+    assert set(idx) == {"104", "157", "177", "179", "184-bis", "184-quinquies", "206", "227-octies", "227-quinquies"}
+    # el archivo 'quinques' queda accesible por la grafía canónica 'quinquies'
+    assert idx["184-quinquies"].name == "art-0184-quinques.md"
