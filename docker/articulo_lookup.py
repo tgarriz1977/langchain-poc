@@ -14,9 +14,12 @@ ORDINAL_ALIAS = {"quinques": "quinquies", "quinqués": "quinquies"}
 
 
 def canonicalizar_numero(raw: str) -> str:
-    """'157'->'157'; '184 bis'|'184bis'|'184-bis'->'184-bis'; 'quinques'/'quinqués'/'quinquies'->'184-quinquies'."""
+    """'157'->'157'; '184 bis'|'184bis'|'184-bis'->'184-bis'; 'quinques'/'quinqués'/'quinquies'->'184-quinquies'.
+    Tolera inputs naturales: puntuación final ('157.'->'157') y ceros a la izquierda ('0157'->'157')."""
     s = raw.strip().lower()
     s = re.sub(r"^art(?:[íi]culos?|s?)\.?\s*", "", s)   # quita 'art.'/'art'/'artículo'
+    s = s.strip(" .,;:")                                 # saca puntuación final ('157.'->'157')
+    s = re.sub(r"\b0+(\d)", r"\1", s)                    # ceros a la izquierda ('0157'->'157')
     s = re.sub(r"(?<=\d)(?=[a-z])", "-", s)              # 184bis -> 184-bis (límite dígito->letra)
     s = re.sub(r"[\s_]+", "-", s)                        # espacios/_ -> guion
     s = re.sub(r"-+", "-", s).strip("-")
@@ -87,6 +90,8 @@ def parse_header(linea: str) -> dict:
 
 
 def load_articulo(numero_canonico: str, path: Path) -> dict:
+    """Ensambla el dict del artículo desde `path`. Asume que `path` existe (lo lee directo);
+    se invoca vía `resolve`, que ya resolvió nº->path por `build_index` antes de llamar."""
     contenido = path.read_text(encoding="utf-8")
     lineas = contenido.splitlines()
     header = lineas[0] if lineas else ""

@@ -27,6 +27,10 @@ from articulo_lookup import canonicalizar_numero
     ("184 quinques", "184-quinquies"),   # grafía de la fuente -> canónica
     ("184 quinqués", "184-quinquies"),   # grafía acentuada (como en el header)
     ("184 quinquies", "184-quinquies"),  # grafía correcta del usuario
+    ("157.", "157"),                     # puntuación final -> sin punto
+    ("0157", "157"),                     # ceros a la izquierda -> sin ceros
+    ("art. 157.", "157"),                # prefijo art + puntuación final
+    ("184 bis.", "184-bis"),             # sufijo + puntuación final
 ])
 def test_canonicalizar_numero(entrada, esperado):
     assert canonicalizar_numero(entrada) == esperado
@@ -64,6 +68,12 @@ def test_parse_header_con_capitulo_y_cola_modificatoria():
     h = "### ARTÍCULO 184 bis. — LIBRO SEGUNDO - PARTE ESPECIAL · TÍTULO II · CAPÍTULO I (Texto según Ley 15558)"
     assert parse_header(h) == {
         "libro": "LIBRO SEGUNDO - PARTE ESPECIAL", "titulo": "TÍTULO II", "capitulo": "CAPÍTULO I",
+    }
+
+def test_parse_header_sin_separador_fallback_gracil():
+    # Sin em/en-dash el header no es parseable -> fallback grácil (todo None), no excepción.
+    assert parse_header("### no dash here") == {
+        "libro": None, "titulo": None, "capitulo": None,
     }
 
 
