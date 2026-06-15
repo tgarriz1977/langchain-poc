@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: registry.arba.gov.ar/infraestructura/langchain
-  tag: "0.10"   # imagen con /retrieve + contexts + embeddings batcheados + chunking parametrizable (EXP-002). Buildear con Task 8.2 antes de upgrade.
+  tag: "0.11"   # 0.10 (EXP-002: /retrieve + contexts + embeddings batcheados + chunking parametrizable) + Fase 2 (/articulo[s]) + derogado en /retrieve. Pusheada a Harbor 2026-06-15.
   pullPolicy: Always
 
 service:
