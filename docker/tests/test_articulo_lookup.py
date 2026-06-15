@@ -140,3 +140,23 @@ def test_resolve_derogado():
 
 def test_resolve_inexistente():
     assert resolve("9999", FIXTURES) is None
+
+
+from articulo_lookup import es_articulo_derogado
+
+
+def test_es_articulo_derogado_completo():
+    # art-206 "(DEROGADO POR ART. 110 DE LA LEY 15079)" y art-179 "(Artículo DEROGADO por Ley 14357)" → enteros.
+    assert es_articulo_derogado("206", FIXTURES) is True
+    assert es_articulo_derogado("179", FIXTURES) is True
+
+def test_es_articulo_derogado_vigente_y_parcial():
+    assert es_articulo_derogado("157", FIXTURES) is False   # vigente
+    assert es_articulo_derogado("177", FIXTURES) is False   # inciso derogado, artículo VIGENTE
+    assert es_articulo_derogado(None, FIXTURES) is False     # chunk sin metadata 'articulo'
+
+def test_es_articulo_derogado_memoiza_por_clave_canonica():
+    cache: dict[str, bool] = {}
+    assert es_articulo_derogado("art. 206.", FIXTURES, cache) is True   # grafía cruda → clave canónica
+    assert cache == {"206": True}                                        # quedó cacheado
+    assert es_articulo_derogado("206", FIXTURES, cache) is True          # 2da llamada usa el cache

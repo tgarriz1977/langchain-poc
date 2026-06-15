@@ -115,3 +115,23 @@ def resolve(raw: str, inputs_dir: Path) -> dict | None:
     key = canonicalizar_numero(raw)
     path = build_index(inputs_dir).get(key)
     return load_articulo(key, path) if path is not None else None
+
+
+def es_articulo_derogado(articulo: str | None, inputs_dir: Path,
+                         cache: dict[str, bool] | None = None) -> bool:
+    """¿El artículo ENTERO está derogado? Resuelve el flag desde el .md fuente (no del texto del chunk).
+
+    Para el path semántico de `/retrieve`: un artículo derogado largo se parte en varios chunks y los
+    posteriores al marcador in-band pierden el `(DEROGADO …)` en su texto — pero el flag es a nivel
+    ARTÍCULO, así que igual sale True. `cache` (opcional) memoiza por clave canónica dentro de un request
+    para no parsear el mismo artículo dos veces (≤ k lecturas de disco)."""
+    if not articulo:
+        return False
+    clave = canonicalizar_numero(articulo)
+    if cache is not None and clave in cache:
+        return cache[clave]
+    art = resolve(articulo, inputs_dir)
+    val = bool(art and art.get("derogado"))
+    if cache is not None:
+        cache[clave] = val
+    return val
