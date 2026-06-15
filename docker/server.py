@@ -26,7 +26,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
-from articulo_lookup import build_index, canonicalizar_numero, load_articulo, resolve
+from articulo_lookup import build_index, canonicalizar_numero, es_articulo_derogado, load_articulo, resolve
 
 from langchain_openai import ChatOpenAI
 from langchain_qdrant import QdrantVectorStore
@@ -370,6 +370,7 @@ class RetrieveRequest(BaseModel):
 class RetrieveChunk(BaseModel):
     text: str
     articulo: Optional[str] = None
+    derogado: bool = False   # artículo (entero) derogado — señal de grounding para el path semántico
     source: str = ""
     score: float = 0.0
 
@@ -742,10 +743,12 @@ def retrieve(req: RetrieveRequest):
     """Contrato retrieval-only para Apremia (ADR-003): chunks crudos + metadata, sin LLM."""
     vs = get_vector_store()   # mismo accessor lazy que usa get_retriever()
     hits = vs.similarity_search_with_score(req.query, k=req.k)
+    derogado_cache: dict[str, bool] = {}   # memoiza por nº canónico dentro del request (≤ k lecturas de .md)
     return RetrieveResponse(chunks=[
         RetrieveChunk(
             text=doc.page_content,
             articulo=doc.metadata.get("articulo"),
+            derogado=es_articulo_derogado(doc.metadata.get("articulo"), INPUTS_DIR, derogado_cache),
             source=doc.metadata.get("source", ""),
             score=float(score),
         )
