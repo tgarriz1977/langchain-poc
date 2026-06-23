@@ -480,7 +480,10 @@ class ReindexRequest(BaseModel):
 
 @app.post("/reindex")
 async def reindex(req: ReindexRequest = ReindexRequest()):
-    index_documents(chunk_size=req.chunk_size, chunk_overlap=req.chunk_overlap)
+    try:
+        index_documents(chunk_size=req.chunk_size, chunk_overlap=req.chunk_overlap)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
     return {"status": "ok", "message": f"Index rebuilt in Qdrant collection '{QDRANT_COLL}'"}
 
 
