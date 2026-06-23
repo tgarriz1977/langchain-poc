@@ -54,3 +54,41 @@ def test_garbles_y_no_citas_devuelven_none(garble):
 @pytest.mark.parametrize("falso_positivo", ["ley 75:12", "12:30 hs", "art. 2532"])
 def test_no_confunde_texto_libre_con_cita_csjn(falso_positivo):
     assert canonicalizar_cita(falso_positivo) is None
+
+
+from fallo_lookup import build_index, find_cita_collisions, resolve
+
+def test_build_index_mapea_cita_a_archivo():
+    idx = build_index(FIX)
+    assert "csjn:326:3899" in idx
+    assert "scba:ac:90299" in idx
+
+def test_find_cita_collisions_detecta_misma_clave():
+    # colision-a.md (A. 12.345) y colision-b.md (Ac. 12.345) son series distintas -> NO colisionan
+    assert find_cita_collisions(FIX) == {}
+    # pero dos archivos con la MISMA cita sí: lo probamos sintéticamente
+    import tempfile, os
+    d = Path(tempfile.mkdtemp())
+    for n in ("x.md", "y.md"):
+        (d / n).write_text('---\ncita_canonica: "A. 12.345"\n---\nc', encoding="utf-8")
+    col = find_cita_collisions(d)
+    assert "scba:a:12345" in col and len(col["scba:a:12345"]) == 2
+
+def test_resolve_full_text_con_instancia():
+    f = resolve("Fallos 326:3899", FIX)
+    assert f is not None
+    assert f["cita_canonica"] == "Fallos 326:3899"
+    assert f["instancia"] == "CSJN"
+    assert "Filcrosa" in f["caratula"]
+    assert f["holding_verificado_contra_fuente"] is True
+    assert len(f["texto"]) > 200
+
+def test_resolve_variantes_y_letterless():
+    assert resolve("326:3899", FIX)["cita_canonica"] == "Fallos 326:3899"
+    assert resolve("Ac 90299", FIX)["cita_canonica"] == "Ac. 90.299"
+    # letterless: "causa 90299" cae al fallback de dígitos y resuelve al único scba:*:90299
+    assert resolve("causa 90299", FIX)["cita_canonica"] == "Ac. 90.299"
+
+def test_resolve_inexistente_y_garble_none():
+    assert resolve("Fallos 999:999", FIX) is None
+    assert resolve("A.73.85x", FIX) is None

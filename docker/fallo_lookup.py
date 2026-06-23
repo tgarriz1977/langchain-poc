@@ -63,3 +63,59 @@ def canonicalizar_cita(raw: str) -> str | None:
     if m:
         return f"scba::{re.sub(r'[^0-9]', '', m.group(1))}"
     return None
+
+
+def _iter_fallos(inputs_dir: Path):
+    for p in sorted(Path(inputs_dir).glob("*.md")):
+        meta, body = parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
+        if meta.get("cita_canonica"):
+            yield p, meta, body
+
+def build_index(inputs_dir: Path) -> dict[str, Path]:
+    """glob *.md con front-matter -> {clave_canonica: path}. Keep-first ante colisión (ver find_cita_collisions)."""
+    idx: dict[str, Path] = {}
+    for p, meta, _ in _iter_fallos(inputs_dir):
+        key = canonicalizar_cita(meta["cita_canonica"])
+        if key:
+            if key in idx and idx[key] != p:
+                log.warning("Colisión de clave de cita %s: %s vs %s (se conserva el primero)", key, idx[key].name, p.name)
+            idx.setdefault(key, p)
+    return idx
+
+def find_cita_collisions(inputs_dir: Path) -> dict[str, list[str]]:
+    """{clave: [archivos]} para claves con >1 archivo (citas que colapsan). Vacío = corpus limpio."""
+    acc: dict[str, list[str]] = {}
+    for p, meta, _ in _iter_fallos(inputs_dir):
+        key = canonicalizar_cita(meta["cita_canonica"])
+        if key:
+            acc.setdefault(key, []).append(p.name)
+    return {k: v for k, v in acc.items() if len(v) > 1}
+
+def load_fallo(path: Path) -> dict:
+    meta, body = parse_frontmatter(Path(path).read_text(encoding="utf-8"))
+    return {
+        "cita_canonica": meta.get("cita_canonica", ""),
+        "tribunal": meta.get("tribunal"),
+        "caratula": meta.get("caratula", ""),
+        "fecha_fallo": meta.get("fecha_fallo"),
+        "regimen_aplicable": meta.get("regimen_aplicable"),
+        "instancia": meta.get("instancia"),
+        "fuente_doctrina": meta.get("fuente_doctrina"),
+        "holding_verificado_contra_fuente": bool(meta.get("holding_verificado_contra_fuente", False)),
+        "fuente_url": meta.get("fuente_url", ""),
+        "holding": meta.get("holding", ""),
+        "texto": body.strip(),
+        "source": Path(path).name,
+    }
+
+def resolve(raw_cita: str, inputs_dir: Path) -> dict | None:
+    key = canonicalizar_cita(raw_cita)
+    if not key:
+        return None
+    idx = build_index(inputs_dir)
+    path = idx.get(key)
+    if path is None and key.startswith("scba::"):   # letterless -> fallback por dígitos
+        dig = key.split(":")[-1]
+        matches = [v for k, v in idx.items() if k.startswith("scba:") and k.endswith(":" + dig)]
+        path = matches[0] if len(matches) >= 1 else None
+    return load_fallo(path) if path is not None else None
