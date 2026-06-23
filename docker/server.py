@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
 from articulo_lookup import build_index, canonicalizar_numero, es_articulo_derogado, load_articulo, resolve
+from fallo_lookup import build_fallo_chunks, parse_frontmatter, assert_expected_collection, resolve as resolve_fallo
 
 from langchain_openai import ChatOpenAI
 from langchain_qdrant import QdrantVectorStore
@@ -55,6 +56,10 @@ EMBED_TIMEOUT  = int(os.getenv("EMBED_TIMEOUT", "120"))
 QDRANT_URL     = os.getenv("QDRANT_URL", "http://qdrant-service.rag-system:6333")
 QDRANT_COLL    = os.getenv("QDRANT_COLLECTION", "langchain-poc")
 
+# Guard por-instancia: si se setea, /reindex solo puede tocar esta colección (protege a CF/apremios/juris
+# de un QDRANT_COLLECTION cruzado). Unset (default) => sin guard => CF/apremios sin cambios.
+EXPECTED_COLLECTION = os.getenv("EXPECTED_COLLECTION", "") or None
+
 DOCLING_URL    = os.getenv("DOCLING_ENDPOINT", "http://docling.rag-system:5001")
 
 # Chunking defaults (overridable per-request via /reindex body — Task 4.2)
@@ -64,7 +69,7 @@ CHUNK_OVERLAP  = int(os.getenv("CHUNK_OVERLAP", "200"))
 # art-0157.md -> "157"; art-0184-bis.md -> "184-bis" (Task 4.2 metadata articulo)
 RE_ARTICULO_FN = re.compile(r"^art-0*(\d+(?:-[a-z]+)*)\.md$", re.I)
 
-DATA_DIR       = Path("/app/data")
+DATA_DIR       = Path(os.getenv("DATA_DIR", "/app/data"))
 INPUTS_DIR     = DATA_DIR / "inputs"
 INPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -214,45 +219,43 @@ async def convert_via_docling(file_path: Path) -> Optional[str]:
 # ── Ingestion ──────────────────────────────────────────────────────────────
 
 def index_documents(chunk_size: int = None, chunk_overlap: int = None):
-    """Rebuild the Qdrant vector store from all files in INPUTS_DIR.
-
-    chunk_size/chunk_overlap override the CHUNK_SIZE/CHUNK_OVERLAP env defaults
-    per-request (Task 4.2). Each chunk carries `source` (filename) and, when the
-    filename matches RE_ARTICULO_FN, an `articulo` metadata key.
-    """
+    """Rebuild Qdrant desde INPUTS_DIR. Guard por-instancia. Dos corpus: juris (.md con front-matter ->
+    metadata + chunk de holding) y CF (filename art-NNNN.md)."""
     global vector_store
+    assert_expected_collection(QDRANT_COLL, EXPECTED_COLLECTION)
 
     cs = chunk_size or CHUNK_SIZE
     co = chunk_overlap or CHUNK_OVERLAP
 
-    texts = []
-    metadatas = []
+    texts, metadatas = [], []
     for fpath in INPUTS_DIR.iterdir():
         if not fpath.is_file():
             continue
         content = fpath.read_text(encoding="utf-8", errors="replace")
-        if content.strip():
-            texts.append(content)
+        if not content.strip():
+            continue
+        fm, _ = parse_frontmatter(content)
+        if fm.get("cita_canonica"):            # documento de jurisprudencia
+            t, m = build_fallo_chunks(content, fpath.name)
+            texts.extend(t); metadatas.extend(m)
+        else:                                   # CF u otro: comportamiento previo intacto
             meta = {"source": fpath.name}
-            m = RE_ARTICULO_FN.match(fpath.name)
-            if m:
-                meta["articulo"] = m.group(1)
-            metadatas.append(meta)
+            am = RE_ARTICULO_FN.match(fpath.name)
+            if am:
+                meta["articulo"] = am.group(1)
+            texts.append(content); metadatas.append(meta)
 
     if not texts:
         log.warning("No documents to index")
         return
 
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=cs,
-        chunk_overlap=co,
-        separators=["\n\n", "\n", ".", " ", ""],
+        chunk_size=cs, chunk_overlap=co, separators=["\n\n", "\n", ".", " ", ""],
     )
     chunks = splitter.create_documents(texts, metadatas=metadatas)
 
     emb = get_embeddings()
     try:
-        # Delete existing collection first
         from qdrant_client import QdrantClient
         qc = QdrantClient(url=QDRANT_URL)
         qc.delete_collection(QDRANT_COLL)
@@ -260,10 +263,7 @@ def index_documents(chunk_size: int = None, chunk_overlap: int = None):
         pass
 
     vector_store = QdrantVectorStore.from_documents(
-        chunks,
-        embedding=emb,
-        url=QDRANT_URL,
-        collection_name=QDRANT_COLL,
+        chunks, embedding=emb, url=QDRANT_URL, collection_name=QDRANT_COLL,
     )
     app_state["index_loaded"] = True
     log.info("Indexed %d chunks in Qdrant collection '%s'", len(chunks), QDRANT_COLL)
@@ -373,6 +373,7 @@ class RetrieveChunk(BaseModel):
     derogado: bool = False   # artículo (entero) derogado — señal de grounding para el path semántico
     source: str = ""
     score: float = 0.0
+    metadata: dict = {}
 
 
 class RetrieveResponse(BaseModel):
@@ -751,6 +752,7 @@ def retrieve(req: RetrieveRequest):
             derogado=es_articulo_derogado(doc.metadata.get("articulo"), INPUTS_DIR, derogado_cache),
             source=doc.metadata.get("source", ""),
             score=float(score),
+            metadata={k: v for k, v in doc.metadata.items() if k not in ("source", "articulo")},
         )
         for doc, score in hits
     ])
@@ -784,6 +786,33 @@ def post_articulos(req: ArticulosRequest):
         else:
             encontrados.append(ArticuloResponse(**load_articulo(k, path)))
     return ArticulosResponse(encontrados=encontrados, faltantes=faltantes)
+
+
+# ── /fallo — lookup exacto de jurisprudencia (Fase 1, ADR-005) ───────────────
+
+class FalloResponse(BaseModel):
+    cita_canonica: str
+    tribunal: Optional[str] = None
+    caratula: str = ""
+    fecha_fallo: Optional[str] = None
+    regimen_aplicable: Optional[str] = None
+    instancia: Optional[str] = None
+    fuente_doctrina: Optional[str] = None
+    holding_verificado_contra_fuente: bool = False
+    fuente_url: str = ""
+    holding: str = ""
+    texto: str
+    source: str
+
+
+@app.get("/fallo/{cita:path}", response_model=FalloResponse)
+def get_fallo(cita: str):
+    """Lookup exacto de un fallo por cita canónica (Fallos T:P / causa-ID SCBA). Lee el .md del corpus juris.
+    Pensado para la instancia juris; en una instancia CF devuelve 404 (ningún art-*.md tiene cita_canonica)."""
+    f = resolve_fallo(cita, INPUTS_DIR)
+    if f is None:
+        raise HTTPException(404, f"Fallo no encontrado: {cita}")
+    return FalloResponse(**f)
 
 
 # ── /chat alias ────────────────────────────────────────────────────────────

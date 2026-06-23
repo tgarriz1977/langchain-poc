@@ -16,6 +16,7 @@ RUN pip install --no-cache-dir \
 
 COPY server.py /app/server.py
 COPY articulo_lookup.py /app/articulo_lookup.py
+COPY fallo_lookup.py /app/fallo_lookup.py
 WORKDIR /app
 VOLUME ["/app/data"]
 EXPOSE 8000
