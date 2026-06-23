@@ -37,3 +37,29 @@ def parse_frontmatter(raw: str) -> tuple[dict, str]:
         if kv:
             meta[kv.group(1)] = _coerce(kv.group(2))
     return meta, m.group(2)
+
+
+# CSJN: T:P solo si hay contexto "Fallos"/"CSJN" o el string ES T:P puro (evita 'ley 75:12', '12:30 hs').
+_RE_TP = re.compile(r"\b(\d{2,4})\s*:\s*(\d{1,4})\b")
+_RE_TP_PURO = re.compile(r"^\s*(\d{2,4})\s*:\s*(\d{1,4})\s*$")
+_RE_SCBA = re.compile(r"\b(Ac|Rc|Rp|A|B|C|I|L|P)\.?\s*(\d{1,3}(?:\.\d{3})+|\d{3,})\b", re.I)
+_RE_CAUSA = re.compile(r"causa\s*n?[°ºo]?\.?\s*(\d{1,3}(?:\.\d{3})+|\d{3,})\b", re.I)
+
+def canonicalizar_cita(raw: str) -> str | None:
+    """Cita cruda -> clave canónica ('csjn:T:P' | 'scba:serie:digitos' | 'scba::digitos') o None.
+    CSJN solo si hay 'Fallos'/'CSJN' o el string es T:P puro (no confunde 'ley 75:12')."""
+    s = (raw or "").strip()
+    pura = _RE_TP_PURO.match(s)
+    if pura:
+        return f"csjn:{int(pura.group(1))}:{int(pura.group(2))}"
+    if re.search(r"\bfallos\b|\bc\.?s\.?j\.?n\b", s, re.I):
+        m = _RE_TP.search(s)
+        if m:
+            return f"csjn:{int(m.group(1))}:{int(m.group(2))}"
+    m = _RE_SCBA.search(s)
+    if m:
+        return f"scba:{m.group(1).lower()}:{re.sub(r'[^0-9]', '', m.group(2))}"
+    m = _RE_CAUSA.search(s)
+    if m:
+        return f"scba::{re.sub(r'[^0-9]', '', m.group(1))}"
+    return None

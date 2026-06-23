@@ -24,3 +24,33 @@ def test_parse_frontmatter_sin_frontmatter_devuelve_meta_vacia():
     meta, body = parse_frontmatter(raw)
     assert meta == {}
     assert body.startswith("### ARTÍCULO 9999")
+
+
+import pytest
+from fallo_lookup import canonicalizar_cita
+
+@pytest.mark.parametrize("raw,esperado", [
+    ("Fallos 326:3899", "csjn:326:3899"),
+    ("Fallos: 326:3899", "csjn:326:3899"),
+    ("326:3899", "csjn:326:3899"),               # solo T:P
+    ("CSJN Fallos 342:1903", "csjn:342:1903"),
+    ("A. 71.078", "scba:a:71078"),
+    ("Ac. 90.299", "scba:ac:90299"),
+    ("Ac 90299", "scba:ac:90299"),
+    ("C. 121.754", "scba:c:121754"),
+    ("L. 89.667", "scba:l:89667"),
+    ("causa 121754", "scba::121754"),            # letterless -> serie vacía
+])
+def test_canonicalizar_cita(raw, esperado):
+    assert canonicalizar_cita(raw) == esperado
+
+def test_series_distintas_no_colapsan():
+    assert canonicalizar_cita("A. 12.345") != canonicalizar_cita("Ac. 12.345")
+
+@pytest.mark.parametrize("garble", ["A.73.85x", "Ac. 9O.299", "Fallos 326:38g9", "no es una cita"])
+def test_garbles_y_no_citas_devuelven_none(garble):
+    assert canonicalizar_cita(garble) is None
+
+@pytest.mark.parametrize("falso_positivo", ["ley 75:12", "12:30 hs", "art. 2532"])
+def test_no_confunde_texto_libre_con_cita_csjn(falso_positivo):
+    assert canonicalizar_cita(falso_positivo) is None
