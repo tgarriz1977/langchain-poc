@@ -147,3 +147,14 @@ def build_fallo_chunks(raw: str, source: str) -> tuple[list[str], list[dict]]:
         texts.append(cuerpo)
         metas.append({**base, "is_holding": False})
     return texts, metas
+
+
+def assert_expected_collection(collection: str, expected: str | None) -> None:
+    """Levanta ValueError si la instancia declara una colección esperada y QDRANT_COLLECTION no coincide
+    (= mal configurada -> un /reindex borraría una colección ajena). Sin 'expected' (None/'') no hay guard,
+    así CF/apremios -que comparten imagen y no la setean- siguen reindexando su propia colección sin cambios."""
+    if expected and collection != expected:
+        raise ValueError(
+            f"QDRANT_COLLECTION='{collection}' != EXPECTED_COLLECTION='{expected}': "
+            f"un /reindex borraría una colección que no es la de esta instancia. Abortado."
+        )

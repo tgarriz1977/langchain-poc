@@ -123,3 +123,15 @@ def test_build_fallo_chunks_cuerpo_sin_holding():
     texts, metas = build_fallo_chunks(raw, "x.md")
     assert all(m.get("is_holding", False) is False for m in metas)
     assert texts[0].strip() == "Cuerpo."
+
+
+from fallo_lookup import assert_expected_collection
+
+def test_guard_unset_no_bloquea_nada():   # CF/apremios (sin EXPECTED_COLLECTION) no se ven afectados
+    assert_expected_collection("langchain-cf", expected=None) is None
+    assert_expected_collection("langchain-poc", expected="") is None
+
+def test_guard_bloquea_mismatch_y_permite_match():
+    assert_expected_collection("langchain-juris", expected="langchain-juris") is None
+    with pytest.raises(ValueError):
+        assert_expected_collection("langchain-cf", expected="langchain-juris")   # juris mal config -> wipe de CF
