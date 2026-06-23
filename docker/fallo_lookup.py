@@ -119,3 +119,31 @@ def resolve(raw_cita: str, inputs_dir: Path) -> dict | None:
         matches = [v for k, v in idx.items() if k.startswith("scba:") and k.endswith(":" + dig)]
         path = matches[0] if len(matches) >= 1 else None
     return load_fallo(path) if path is not None else None
+
+
+_META_KEYS = (
+    "cita_canonica", "tribunal", "caratula", "fecha_fallo", "regimen_aplicable", "instancia",
+    "fuente_doctrina", "holding_verificado_contra_fuente", "fuente_url", "freq_citado",
+)
+# corta la sección editorial "## Nota de curado" (con o sin la regla horizontal '---' que la precede)
+_RE_NOTA_CURADO = re.compile(r"\n+(?:---\s*\n+)?##\s*Nota de curado.*$", re.S)
+
+def build_fallo_chunks(raw: str, source: str) -> tuple[list[str], list[dict]]:
+    """De un .md de fallo arma (texts, metadatas). Chunk 0 = holding privilegiado (is_holding=True) si hay
+    holding; luego el cuerpo (sin la 'Nota de curado' editorial). TODA la metadata del front-matter en CADA chunk.
+    El splitting fino del cuerpo lo hace RecursiveCharacterTextSplitter en server.index_documents."""
+    meta_fm, body = parse_frontmatter(raw)
+    base = {k: meta_fm[k] for k in _META_KEYS if k in meta_fm}
+    base["source"] = source
+    base["holding_verificado_contra_fuente"] = bool(meta_fm.get("holding_verificado_contra_fuente", False))
+    texts: list[str] = []
+    metas: list[dict] = []
+    holding = (meta_fm.get("holding") or "").strip()
+    if holding:
+        texts.append(f"[HOLDING] {meta_fm.get('cita_canonica','')} — {meta_fm.get('caratula','')}\n{holding}")
+        metas.append({**base, "is_holding": True})
+    cuerpo = _RE_NOTA_CURADO.sub("", body).strip()
+    if cuerpo:
+        texts.append(cuerpo)
+        metas.append({**base, "is_holding": False})
+    return texts, metas

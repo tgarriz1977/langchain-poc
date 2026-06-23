@@ -92,3 +92,34 @@ def test_resolve_variantes_y_letterless():
 def test_resolve_inexistente_y_garble_none():
     assert resolve("Fallos 999:999", FIX) is None
     assert resolve("A.73.85x", FIX) is None
+
+
+from fallo_lookup import build_fallo_chunks
+
+def test_build_fallo_chunks_holding_chunk0_y_metadata():
+    raw = FIX.joinpath("csjn-326-3899.md").read_text(encoding="utf-8")
+    texts, metas = build_fallo_chunks(raw, "csjn-326-3899.md")
+    assert texts[0].startswith("[HOLDING]")        # chunk 0 = holding (sin escape-hatch)
+    assert metas[0]["is_holding"] is True
+    for mta in metas:
+        assert mta["cita_canonica"] == "Fallos 326:3899"
+        assert mta["tribunal"] == "CSJN"
+        assert mta["instancia"] == "CSJN"
+        assert mta["source"] == "csjn-326-3899.md"
+        assert mta["holding_verificado_contra_fuente"] is True
+        assert mta["freq_citado"] == 12            # int propagado
+    assert len(texts) >= 2 and len(texts) == len(metas)
+    # la "Nota de curado" (editorial) NO se indexa como cuerpo del fallo
+    cuerpo = texts[-1]
+    assert "Nota de curado" not in cuerpo
+
+def test_build_fallo_chunks_holding_sin_cuerpo_un_solo_chunk():
+    raw = '---\ncita_canonica: "X 1"\ntribunal: SCBA\nholding: "H"\n---\n'
+    texts, metas = build_fallo_chunks(raw, "x.md")
+    assert len(texts) == 1 and metas[0]["is_holding"] is True
+
+def test_build_fallo_chunks_cuerpo_sin_holding():
+    raw = '---\ncita_canonica: "X 1"\ntribunal: SCBA\n---\nCuerpo.'
+    texts, metas = build_fallo_chunks(raw, "x.md")
+    assert all(m.get("is_holding", False) is False for m in metas)
+    assert texts[0].strip() == "Cuerpo."
