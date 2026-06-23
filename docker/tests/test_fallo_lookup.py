@@ -1,6 +1,18 @@
 # docker/tests/test_fallo_lookup.py
+import tempfile
 from pathlib import Path
-from fallo_lookup import parse_frontmatter
+
+import pytest
+
+from fallo_lookup import (
+    assert_expected_collection,
+    build_fallo_chunks,
+    build_index,
+    canonicalizar_cita,
+    find_cita_collisions,
+    parse_frontmatter,
+    resolve,
+)
 
 FIX = Path(__file__).parent / "fixtures" / "juris"
 
@@ -25,9 +37,6 @@ def test_parse_frontmatter_sin_frontmatter_devuelve_meta_vacia():
     assert meta == {}
     assert body.startswith("### ARTÍCULO 9999")
 
-
-import pytest
-from fallo_lookup import canonicalizar_cita
 
 @pytest.mark.parametrize("raw,esperado", [
     ("Fallos 326:3899", "csjn:326:3899"),
@@ -56,7 +65,13 @@ def test_no_confunde_texto_libre_con_cita_csjn(falso_positivo):
     assert canonicalizar_cita(falso_positivo) is None
 
 
-from fallo_lookup import build_index, find_cita_collisions, resolve
+@pytest.mark.parametrize("raw,esperado", [
+    ("ver Fallos 320:619 y 326:3899", "csjn:320:619"),               # primer T:P gana
+    ("SCBA, Fallos 326:3899 (citado en Ac. 90.299)", "csjn:326:3899"),  # T:P > SCBA con contexto Fallos
+])
+def test_precedencia_csjn_primer_tp_gana(raw, esperado):
+    assert canonicalizar_cita(raw) == esperado
+
 
 def test_build_index_mapea_cita_a_archivo():
     idx = build_index(FIX)
@@ -67,12 +82,22 @@ def test_find_cita_collisions_detecta_misma_clave():
     # colision-a.md (A. 12.345) y colision-b.md (Ac. 12.345) son series distintas -> NO colisionan
     assert find_cita_collisions(FIX) == {}
     # pero dos archivos con la MISMA cita sí: lo probamos sintéticamente
-    import tempfile, os
     d = Path(tempfile.mkdtemp())
     for n in ("x.md", "y.md"):
         (d / n).write_text('---\ncita_canonica: "A. 12.345"\n---\nc', encoding="utf-8")
     col = find_cita_collisions(d)
     assert "scba:a:12345" in col and len(col["scba:a:12345"]) == 2
+
+def test_build_index_keep_first_ante_colision():
+    # dos archivos con la MISMA cita -> build_index conserva UNA sola entrada (keep-first),
+    # complementando a find_cita_collisions que reporta el conflicto.
+    d = Path(tempfile.mkdtemp())
+    for n in ("x.md", "y.md"):
+        (d / n).write_text('---\ncita_canonica: "A. 12.345"\n---\nc', encoding="utf-8")
+    idx = build_index(d)
+    claves_a_12345 = [k for k in idx if k == "scba:a:12345"]
+    assert len(claves_a_12345) == 1
+    assert idx["scba:a:12345"].name == "x.md"   # sorted glob -> el primero gana
 
 def test_resolve_full_text_con_instancia():
     f = resolve("Fallos 326:3899", FIX)
@@ -93,8 +118,6 @@ def test_resolve_inexistente_y_garble_none():
     assert resolve("Fallos 999:999", FIX) is None
     assert resolve("A.73.85x", FIX) is None
 
-
-from fallo_lookup import build_fallo_chunks
 
 def test_build_fallo_chunks_holding_chunk0_y_metadata():
     raw = FIX.joinpath("csjn-326-3899.md").read_text(encoding="utf-8")
@@ -124,8 +147,6 @@ def test_build_fallo_chunks_cuerpo_sin_holding():
     assert all(m.get("is_holding", False) is False for m in metas)
     assert texts[0].strip() == "Cuerpo."
 
-
-from fallo_lookup import assert_expected_collection
 
 def test_guard_unset_no_bloquea_nada():   # CF/apremios (sin EXPECTED_COLLECTION) no se ven afectados
     assert_expected_collection("langchain-cf", expected=None) is None
