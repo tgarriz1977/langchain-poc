@@ -44,6 +44,34 @@ Los 4 modos están implementados con componentes oficiales de LangChain y LangGr
 Cada uno usa un enfoque diferente de recuperación y generación, documentado
 con sus referencias oficiales abajo.
 
+## API para Apremia — `POST /retrieve` (retrieval-only)
+
+Contrato pensado para que **ALIA-Apremia** consuma el RAG como *grounding normativo* (ADR-003 del bench `Rag/`):
+devuelve los fragmentos crudos del corpus **con metadata de artículo**, SIN pasar por un LLM. Apremia inyecta esos
+chunks en su propio prompt y mantiene su grounding obligatorio sobre texto normativo real.
+
+```bash
+curl -X POST $BASE_URL/retrieve -H 'Content-Type: application/json' \
+  -d '{"query": "prescripción de las acciones del fisco para determinar tributos", "k": 5}'
+```
+```json
+{ "chunks": [
+  { "text": "### ARTÍCULO 157. — LIBRO PRIMERO...\n\nPrescriben por...",
+    "articulo": "157", "source": "art-0157.md", "score": 0.633 }
+] }
+```
+
+- `articulo`: número normalizado (`"157"`, `"184-bis"`), tomado de la metadata del chunk. **Requiere ingestar el corpus
+  como un archivo por artículo** (`art-NNNN.md`) para que la atribución sea confiable — ver EXP-002.
+- `score`: similitud de Qdrant (mayor = más cercano). Para descartar retrieval no-confiable, Apremia puede umbralar.
+- Resultado de tuning (EXP-002, corpus Código Fiscal PBA): corpus por-artículo + `CHUNK_SIZE=1500`/`CHUNK_OVERLAP=200`
+  + embeddings Qwen3-Embedding-4B → **recall@5=0.927, recall@10=0.976, MRR=0.859** sobre 41 consultas de apremio.
+  Recomendado `k=10`.
+
+Además, `POST /query` ahora incluye `contexts` (lista de textos recuperados) junto a `answer`/`sources`.
+
+
+
 #### simple — Vector store retriever
 
 Referencia oficial: [Vector store retriever](https://python.langchain.com/docs/how_to/vectorstore_retriever/)

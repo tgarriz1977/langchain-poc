@@ -13,15 +13,15 @@ URL del repo: https://gitlab.arba.gov.ar/infraestructura/infra-ia/rags/langchain
 | Tipo | RKE2 v1.31.8 |
 | Nodos | 18 (3 cp, 3 infra, 11 workers + 1 cicd) |
 | API | `https://10.16.21.80:6443` |
-| Kubeconfig | via VM `10.16.21.11` (SSH: `tgarriz`) |
-| SA del user | `lector-sa` (solo lectura) |
-| VPN | `~/.local/bin/vpn-arba` |
+| Kubeconfig | contexto local `rke2clapps-test` (también existe `rke2clapps-prod`) |
+| Acceso (kubectl) | usuario vía Rancher con **escritura** en ns `langchain`/`rag-system` (verificado 2026-06-15: `kubectl auth can-i update deployment -n rag-system` → yes). El `lector-sa` read-only quedó **obsoleto**. |
+| Push a Harbor | hay creds en `~/.docker/config.json` (`registry.arba.gov.ar`) |
 
 ## Servicios que usa
 
 | Servicio | URL interna |
 |---|---|
-| **vLLM (embeddings)** | `qwen-embedding-svc.vllm:8000` |
+| **vLLM (embeddings)** | `qwen3-embedding-4b-svc.vllm:8000` |
 | **Qdrant** | `qdrant-service.rag-system:6333` |
 | **Docling** | `docling.rag-system:5001` |
 | **ARBA LLM** | `https://apillm.test.arba.gov.ar` |
@@ -30,9 +30,9 @@ URL del repo: https://gitlab.arba.gov.ar/infraestructura/infra-ia/rags/langchain
 
 | Componente | Detalle |
 |---|---|
-| **LLM** | `Arba/Qwen-Thinking` via OpenAI-compatible API |
-| **Embeddings** | `Qwen/Qwen3-Embedding-0.6B` (1024d) via vLLM |
-| **Vector store** | Qdrant — coleccion `langchain-poc` (aislada de otros PoCs) |
+| **LLM** | `Arba/Qwen-Flash` via OpenAI-compatible API (el deploy corre con Flash) |
+| **Embeddings** | `Qwen/Qwen3-Embedding-4B` (2560d) via vLLM — el 0.6B fue decomisionado (EXP-002) |
+| **Vector store** | Qdrant — `langchain-poc` (apremios, 1076 pts) y `langchain-cf` (Código Fiscal, EXP-002) en colecciones **separadas** |
 | **PDFs** | Docling para conversion PDF→MD |
 
 ## Estructura del repo
@@ -85,4 +85,4 @@ langchain-poc/
 - **MultiQueryRetriever**: el modo `multi-query` genera variaciones de la pregunta para cubrir mas angulos
 - **Imagen Docker**: build + push manual al Container Registry de Harbor (`registry.arba.gov.ar/infraestructura/langchain:<tag>`)
 - **LangFuse**: tracing activo via `langfuse.langchain.CallbackHandler` (SDK 4.x). Las env vars estan en `values.yaml`. Dashboard: https://langfuse.test.arba.gov.ar
-- **Permisos**: no se puede deployar desde esta maquina (lector-sa) — el chart queda listo para aplicar con permisos
+- **Permisos**: la máquina **sí** tiene escritura al cluster test (vía Rancher) + creds de push a Harbor → **se puede deployar** (`./deploy.sh` / `helm upgrade`). Pero el deploy es *outward* sobre infra compartida (repurposea el ingress `langchain.test.arba.gov.ar` apremios→CF) → **confirmar antes**. Guard crítico: el pod CF debe arrancar con `QDRANT_COLLECTION=langchain-cf`; un `/reindex` con `QDRANT_COLLECTION=langchain-poc` **destruiría los 1076 puntos de apremios**. (Corregido 2026-06-15; el `lector-sa` read-only previo ya no aplica.)
