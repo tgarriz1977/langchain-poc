@@ -49,6 +49,10 @@ LLM_API_BASE   = os.getenv("LLM_API_BASE", "https://apillm.test.arba.gov.ar")
 
 EMBED_MODEL    = os.getenv("EMBED_MODEL", "Qwen/Qwen3-Embedding-0.6B")
 EMBED_API_BASE = os.getenv("EMBED_API_BASE", "http://qwen-embedding-svc.vllm:8000")
+# Opcional: bearer token para el endpoint de embeddings. Vacío (default) = sin auth,
+# como el vLLM de embeddings in-cluster. Seteado = se manda `Authorization: Bearer <key>`
+# (p.ej. cuando EMBED_API_BASE apunta a litellm/apillm, que exige key).
+EMBED_API_KEY  = os.getenv("EMBED_API_KEY", "")
 EMBED_DIM      = int(os.getenv("EMBED_DIM", "1024"))
 EMBED_BATCH    = int(os.getenv("EMBED_BATCH", "32"))
 EMBED_TIMEOUT  = int(os.getenv("EMBED_TIMEOUT", "120"))
@@ -122,10 +126,13 @@ def get_embeddings():
 
         class VLLMEmbeddings(Embeddings):
             """Custom embeddings using httpx directly for vLLM (bypasses langchain_openai bug)."""
-            def __init__(self, model, api_base):
+            def __init__(self, model, api_base, api_key=""):
                 super().__init__()
                 self.model = model
                 self._api_base = api_base.rstrip("/") + "/v1/embeddings"
+                # Sin key => sin header (vLLM in-cluster, comportamiento previo).
+                # Con key => Bearer (p.ej. litellm/apillm, que exige auth).
+                self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
             def embed_documents(self, texts):
                 return self._embed(texts)
@@ -141,13 +148,14 @@ def get_embeddings():
                     resp = httpx.post(
                         self._api_base,
                         json={"input": batch, "model": self.model, "encoding_format": "float"},
+                        headers=self._headers,
                         timeout=EMBED_TIMEOUT,
                     )
                     resp.raise_for_status()
                     out.extend(d["embedding"] for d in resp.json()["data"])
                 return out
 
-        embeddings = VLLMEmbeddings(model=EMBED_MODEL, api_base=EMBED_API_BASE)
+        embeddings = VLLMEmbeddings(model=EMBED_MODEL, api_base=EMBED_API_BASE, api_key=EMBED_API_KEY)
     return embeddings
 
 
